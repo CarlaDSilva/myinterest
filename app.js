@@ -1,0 +1,1386 @@
+'use strict';
+/* =========================================================
+   MyInterest — feed finito para decidir y hacer proyectos
+   Todo se guarda en IndexedDB, solo en este dispositivo.
+   ========================================================= */
+
+const VERSION = '1.1 · Musgo';
+const ACTIVE_LIMIT = 3;          // máximo de carpetas activas
+const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
+const CHUNK = 40;                // fotos que se pintan de cada vez
+const THUMB_W = 420;             // ancho de las miniaturas (px)
+const LONG_PRESS_MS = 500;
+
+const COLORS = [
+  { n: 'Bordeaux', c: '#7b2140' }, { n: 'Ciruela', c: '#7a3e6e' }, { n: 'Lavanda', c: '#8b7fc7' },
+  { n: 'Azul', c: '#3d6bb3' }, { n: 'Petróleo', c: '#1f6f78' }, { n: 'Bosque', c: '#2f6343' },
+  { n: 'Oliva', c: '#76843b' }, { n: 'Mostaza', c: '#c99a2e' }, { n: 'Teja', c: '#b8643a' },
+  { n: 'Chocolate', c: '#6e4a33' }, { n: 'Rosa', c: '#c97fa0' }, { n: 'Grafito', c: '#6c6c78' }
+];
+
+const ICONS = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  check: '<path d="M5 12l5 5L20 7"/>',
+  done: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  grid: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  upload: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
+  more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'
+};
+
+/* ---------- utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const icon = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const fmtDate = ts => new Date(ts).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+function fmtBytes(b) {
+  if (b == null || isNaN(b)) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(i >= 3 ? 2 : i === 2 ? 1 : 0).replace('.', ',') + ' ' + u[i];
+}
+const plural = (n, one, many) => `${n.toLocaleString('es-ES')} ${n === 1 ? one : many}`;
+
+/* =========================================================
+   BASE DE DATOS (IndexedDB)
+   photos    → datos de cada foto (sin imagen)
+   thumbs    → miniatura de cada foto
+   originals → imagen original
+   folders   → carpetas
+   meta      → ajustes sueltos
+   ========================================================= */
+const DB_NAME = 'myinterest';
+const DB_VER = 1;
+let db;
+
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, DB_VER);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains('photos')) d.createObjectStore('photos', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('thumbs')) d.createObjectStore('thumbs');
+      if (!d.objectStoreNames.contains('originals')) d.createObjectStore('originals');
+      if (!d.objectStoreNames.contains('folders')) d.createObjectStore('folders', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta');
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+    r.onblocked = () => rej(new Error('blocked'));
+  });
+}
+const tx = (stores, mode = 'readonly') => db.transaction(stores, mode);
+const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const txDone = t => new Promise((res, rej) => {
+  t.oncomplete = () => res();
+  t.onerror = () => rej(t.error);
+  t.onabort = () => rej(t.error || new Error('abort'));
+});
+const getAll = store => reqP(tx(store).objectStore(store).getAll());
+async function metaGet(k, def) { const v = await reqP(tx('meta').objectStore('meta').get(k)); return v === undefined ? def : v; }
+async function metaSet(k, v) { const t = tx('meta', 'readwrite'); t.objectStore('meta').put(v, k); return txDone(t); }
+async function putPhotos(list) {
+  if (!list.length) return;
+  const t = tx('photos', 'readwrite'); const s = t.objectStore('photos');
+  list.forEach(p => s.put(p)); return txDone(t);
+}
+async function putFolders(list) {
+  if (!list.length) return;
+  const t = tx('folders', 'readwrite'); const s = t.objectStore('folders');
+  list.forEach(f => s.put(f)); return txDone(t);
+}
+async function delFolderDB(id) { const t = tx('folders', 'readwrite'); t.objectStore('folders').delete(id); return txDone(t); }
+async function getThumbs(ids) { const s = tx('thumbs').objectStore('thumbs'); return Promise.all(ids.map(id => reqP(s.get(id)))); }
+const getThumb = id => reqP(tx('thumbs').objectStore('thumbs').get(id));
+const getOriginal = id => reqP(tx('originals').objectStore('originals').get(id));
+
+/* =========================================================
+   ESTADO
+   ========================================================= */
+const S = {
+  photos: [], byId: new Map(), keys: new Set(),
+  folders: [], folderById: new Map(),
+  filters: { pending: true, show: [] },
+  deletedKeys: new Set(),
+  pendingRestore: {},
+  lastExport: 0, firstUse: 0, snoozeUntil: 0,
+  view: 'feed', curFolder: null,
+  scroll: {}, dirty: { feed: true, folder: true, done: true },
+  importing: false, reloadPending: false
+};
+
+const isPending = p => !p.folderId && !p.doneAt;
+const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0), 0);
+const folderPhotos = (fid, done = false) => S.photos.filter(p => p.folderId === fid && (!!p.doneAt === done));
+const activeFolders = () => S.folders.filter(f => f.state === 'active');
+const sortedFolders = () => [...S.folders].sort((a, b) =>
+  (a.state === b.state ? 0 : a.state === 'active' ? -1 : 1) || a.name.localeCompare(b.name, 'es'));
+function indexFolders() { S.folderById = new Map(S.folders.map(f => [f.id, f])); }
+function sortPhotos() { S.photos.sort((a, b) => (a.addedAt - b.addedAt) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); }
+const saveFilters = () => metaSet('filters', S.filters);
+const saveDeleted = () => metaSet('deletedKeys', [...S.deletedKeys]);
+
+/* Qué fotos entran en cada vista */
+const VIEWS = {
+  feed: { pred: p => !p.doneAt && (p.folderId ? S.filters.show.includes(p.folderId) : S.filters.pending) },
+  folder: { pred: p => !p.doneAt && p.folderId === S.curFolder },
+  done: { pred: p => !!p.doneAt }
+};
+
+/* =========================================================
+   MOSAICO (masonry) con carga por tandas
+   ========================================================= */
+class Masonry {
+  constructor(el, ctx, opt = {}) {
+    this.el = el; this.ctx = ctx; this.opt = opt;
+    this.items = []; this.idx = 0; this.n = 0;
+    this.urls = new Map(); this.tiles = new Map();
+    this.heights = []; this.cols = []; this.busy = false;
+    this.row = document.createElement('div'); this.row.className = 'mrow';
+    this.sentinel = document.createElement('div'); this.sentinel.className = 'sentinel';
+    this.io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) this.more(); }, { rootMargin: '1500px 0px' });
+    attachPress(el, id => openViewer(this.ctx, id), id => openActions(id));
+  }
+  colCount() {
+    const w = this.el.clientWidth || document.documentElement.clientWidth;
+    return w < 600 ? 2 : w < 900 ? 3 : w < 1250 ? 4 : 5;
+  }
+  clear() {
+    this.io.disconnect();
+    this.urls.forEach(u => URL.revokeObjectURL(u));
+    this.urls.clear(); this.tiles.clear();
+    this.row.innerHTML = ''; this.el.innerHTML = '';
+    this.idx = 0;
+  }
+  set(items, minCount = 0) {
+    this.clear();
+    this.items = items.slice();
+    this.n = this.colCount();
+    this.cols = []; this.heights = new Array(this.n).fill(0);
+    for (let i = 0; i < this.n; i++) { const c = document.createElement('div'); c.className = 'mcol'; this.row.appendChild(c); this.cols.push(c); }
+    this.el.appendChild(this.row); this.el.appendChild(this.sentinel);
+    this.add(Math.max(CHUNK, minCount));
+    this.io.observe(this.sentinel);
+  }
+  add(count) {
+    const slice = this.items.slice(this.idx, this.idx + count);
+    this.idx += slice.length;
+    const need = [];
+    for (const id of slice) {
+      const p = S.byId.get(id); if (!p) continue;
+      const t = this.makeTile(p);
+      let k = 0; for (let i = 1; i < this.n; i++) if (this.heights[i] < this.heights[k]) k = i;
+      this.cols[k].appendChild(t);
+      this.heights[k] += (p.h && p.w ? p.h / p.w : 1) + 0.05;
+      this.tiles.set(id, t); need.push(id);
+    }
+    this.loadThumbs(need);
+  }
+  more() {
+    if (this.busy || this.idx >= this.items.length) return;
+    this.busy = true; this.add(CHUNK); this.busy = false;
+    requestAnimationFrame(() => {
+      if (this.idx < this.items.length && this.el.offsetParent !== null &&
+          this.sentinel.getBoundingClientRect().top < innerHeight + 1500) this.more();
+    });
+  }
+  makeTile(p) {
+    const t = document.createElement('div');
+    t.className = 'tile'; t.dataset.id = p.id;
+    t.style.aspectRatio = `${p.w || 1} / ${p.h || 1}`;
+    t.innerHTML = '<img alt="" draggable="false">' + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
+    this.paint(t, p);
+    return t;
+  }
+  paint(t, p) {
+    const f = p.folderId ? S.folderById.get(p.folderId) : null;
+    if (f && this.opt.border !== false) { t.classList.add('inf'); t.style.setProperty('--fc', f.color); }
+    else { t.classList.remove('inf'); t.style.removeProperty('--fc'); }
+    if (this.opt.caption) { const c = t.querySelector('.cap'); if (c) c.textContent = this.opt.caption(p); }
+  }
+  async loadThumbs(ids) {
+    if (!ids.length) return;
+    try {
+      const blobs = await getThumbs(ids);
+      ids.forEach((id, i) => {
+        const t = this.tiles.get(id), b = blobs[i];
+        if (!t || !b) return;
+        const u = URL.createObjectURL(b); this.urls.set(id, u);
+        const img = t.querySelector('img');
+        img.onload = () => t.classList.add('ready');
+        img.src = u;
+      });
+    } catch (e) { console.warn('miniaturas', e); }
+  }
+  has(id) { return this.items.includes(id); }
+  remove(id) {
+    const t = this.tiles.get(id); if (t) { t.remove(); this.tiles.delete(id); }
+    const u = this.urls.get(id); if (u) { URL.revokeObjectURL(u); this.urls.delete(id); }
+    const i = this.items.indexOf(id);
+    if (i >= 0) { this.items.splice(i, 1); if (i < this.idx) this.idx--; }
+    this.more();
+  }
+  update(id) { const t = this.tiles.get(id), p = S.byId.get(id); if (t && p) this.paint(t, p); }
+}
+
+/* Pulsación corta (abrir) y larga (menú) sobre las fotos */
+function attachPress(el, onTap, onLong) {
+  let timer = null, holdT = null, sx = 0, sy = 0, target = null, fired = false;
+  const reset = () => {
+    clearTimeout(timer); clearTimeout(holdT); timer = holdT = null;
+    if (target) target.classList.remove('holding');
+  };
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const t = e.target.closest('.tile'); if (!t) return;
+    reset(); target = t; fired = false; sx = e.clientX; sy = e.clientY;
+    holdT = setTimeout(() => t.classList.add('holding'), 140);
+    timer = setTimeout(() => {
+      fired = true; timer = null;
+      t.classList.remove('holding'); t.classList.remove('pressed'); void t.offsetWidth; t.classList.add('pressed');
+      setTimeout(() => t.classList.remove('pressed'), 400);
+      onLong(t.dataset.id);
+    }, LONG_PRESS_MS);
+  });
+  el.addEventListener('pointermove', e => {
+    if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) { reset(); target = null; }
+  });
+  el.addEventListener('pointerup', () => {
+    const t = target, wasTimer = !!timer;
+    reset(); target = null;
+    if (t && wasTimer && !fired) onTap(t.dataset.id);
+  });
+  el.addEventListener('pointercancel', () => { reset(); target = null; });
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+let MF, MD, MH;
+const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'done' ? MH : null;
+
+/* =========================================================
+   VISTAS
+   ========================================================= */
+function updateCounter() {
+  $('#count-n').textContent = pendingCount().toLocaleString('es-ES');
+  const def = S.filters.pending && S.filters.show.length === 0;
+  $('#filter-dot').hidden = def;
+}
+
+function feedItems() { return S.photos.filter(VIEWS.feed.pred).map(p => p.id); }
+
+function renderFeed(keep = false) {
+  const y = scrollY;
+  MF.set(feedItems(), keep ? MF.idx : 0);
+  S.dirty.feed = false;
+  updateCounter(); updateFeedEmpty();
+  if (keep) scrollTo(0, y);
+}
+function updateFeedEmpty() {
+  const el = $('#feed-empty');
+  if (MF.items.length) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!S.photos.length) {
+    el.innerHTML = `<div class="big-ic">${icon('image')}</div>Aún no hay fotos.<br>Empieza con unas 20 para probar.<br><button class="btn primary" data-act="import">${icon('plus')} Importar fotos</button>`;
+  } else if (pendingCount() === 0 && S.filters.pending && !S.filters.show.length) {
+    el.innerHTML = `<div class="big-ic">${icon('done')}</div>No queda nada por decidir.<br>Ahora toca hacer.`;
+  } else {
+    el.innerHTML = `Los filtros actuales no muestran ninguna foto.<br><button class="btn" data-act="reset-filters">Ver Por decidir</button>`;
+  }
+}
+
+function renderFolders() {
+  const el = $('#folders-list');
+  (renderFolders.urls || []).forEach(u => URL.revokeObjectURL(u));
+  renderFolders.urls = [];
+  if (!S.folders.length) {
+    el.innerHTML = `<div class="empty"><div class="big-ic">${icon('folder')}</div>Aún no tienes carpetas.<br>Crea una con el botón +, o mantén pulsada una foto del feed.</div>`;
+    return;
+  }
+  const card = f => {
+    const ph = folderPhotos(f.id), dn = folderPhotos(f.id, true).length;
+    const cover = ph[0] || folderPhotos(f.id, true)[0];
+    return `<button class="fcard" data-f="${f.id}" style="--fc:${f.color}">
+      <div class="fcover" ${cover ? `data-cover="${cover.id}"` : ''}></div>
+      <div class="fbody">
+        <div class="fname-l">${esc(f.name)}</div>
+        <div class="fmeta">${plural(ph.length, 'foto', 'fotos')}${dn ? ` · ${dn} ${dn === 1 ? 'hecha' : 'hechas'}` : ''}</div>
+        ${f.next ? `<div class="fnext"><b>Lo próximo:</b> ${esc(f.next)}</div>` : ''}
+      </div></button>`;
+  };
+  const act = S.folders.filter(f => f.state === 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const some = S.folders.filter(f => f.state !== 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  el.innerHTML =
+    `<h2 class="sec">Activas <span class="muted">${act.length}/${ACTIVE_LIMIT}</span></h2>` +
+    (act.length ? `<div class="fgrid">${act.map(card).join('')}</div>` : `<p class="muted">Ninguna carpeta activa.</p>`) +
+    `<h2 class="sec">Algún día <span class="muted">${some.length}</span></h2>` +
+    (some.length ? `<div class="fgrid">${some.map(card).join('')}</div>` : `<p class="muted">Ninguna.</p>`);
+  const covers = $$('[data-cover]', el);
+  getThumbs(covers.map(c => c.dataset.cover)).then(bs => bs.forEach((b, i) => {
+    if (!b) return;
+    const u = URL.createObjectURL(b); renderFolders.urls.push(u);
+    covers[i].innerHTML = `<img alt="" src="${u}">`;
+  })).catch(() => {});
+}
+
+function renderFolder(keep = false) {
+  const f = S.folderById.get(S.curFolder);
+  if (!f) { showTab('folders'); return; }
+  const y = scrollY;
+  $('#fd-name').value = f.name;
+  $('#fd-color').style.setProperty('--fc', f.color);
+  $('#fd-next').value = f.next || '';
+  $('#fd-note').value = f.note || '';
+  autoGrow($('#fd-note'));
+  $$('#fd-state button').forEach(b => b.classList.toggle('on', b.dataset.s === f.state));
+  const items = S.photos.filter(VIEWS.folder.pred).map(p => p.id);
+  MD.set(items, keep ? MD.idx : 0);
+  S.dirty.folder = false;
+  updateFolderCount();
+  if (keep) scrollTo(0, y);
+}
+function updateFolderCount() {
+  const f = S.folderById.get(S.curFolder); if (!f) return;
+  const n = MD.items.length, dn = folderPhotos(f.id, true).length;
+  $('#fd-count').textContent = `${plural(n, 'foto', 'fotos')}${dn ? ` · ${dn} en Hechos` : ''}`;
+  const em = $('#fd-empty');
+  em.hidden = n > 0;
+  if (!n) em.innerHTML = 'Sin fotos todavía.<br>Mantén pulsada una foto del feed y elige esta carpeta.';
+}
+
+function renderDone(keep = false) {
+  const y = scrollY;
+  const items = S.photos.filter(p => p.doneAt).sort((a, b) => b.doneAt - a.doneAt).map(p => p.id);
+  MH.set(items, keep ? MH.idx : 0);
+  S.dirty.done = false;
+  updateDoneCount();
+  if (keep) scrollTo(0, y);
+}
+function updateDoneCount() {
+  const n = MH.items.length;
+  $('#done-count').textContent = n ? plural(n, 'hecho', 'hechos') : '';
+  const em = $('#done-empty');
+  em.hidden = n > 0;
+  if (!n) em.innerHTML = `<div class="big-ic">${icon('done')}</div>Aquí verás lo que completes, con su fecha.<br>Mantén pulsada una foto y toca Hecho.`;
+}
+
+async function renderSettings() {
+  $('#set-version').textContent = VERSION;
+  const total = S.photos.length, pend = pendingCount();
+  const inF = S.photos.filter(p => p.folderId && !p.doneAt).length;
+  const dn = S.photos.filter(p => p.doneAt).length;
+  $('#set-stats').innerHTML =
+    `<span>Total</span><b>${total.toLocaleString('es-ES')}</b>` +
+    `<span>Por decidir</span><b>${pend.toLocaleString('es-ES')}</b>` +
+    `<span>En carpetas</span><b>${inF.toLocaleString('es-ES')}</b>` +
+    `<span>Hechos</span><b>${dn.toLocaleString('es-ES')}</b>` +
+    `<span>Carpetas</span><b>${S.folders.length}</b>`;
+  $('#set-last-export').textContent = S.lastExport
+    ? `Última copia: ${fmtDate(S.lastExport)}.`
+    : 'Todavía no has exportado ninguna copia.';
+  const nd = S.deletedKeys.size;
+  $('#set-deleted').textContent = nd
+    ? `La app recuerda ${plural(nd, 'foto borrada', 'fotos borradas')} para no volver a importarlas. Si quieres poder importarlas otra vez, toca Olvidar.`
+    : 'No hay fotos borradas recordadas.';
+  $('#set-forget').disabled = !nd;
+  const st = $('#set-storage');
+  st.innerHTML = '<span>Calculando…</span><b></b>';
+  let html = '';
+  try {
+    const e = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    if (e) {
+      html += `<span>Ocupa la app</span><b>${fmtBytes(e.usage)}</b>`;
+      if (e.quota) html += `<span>Disponible aprox.</span><b>${fmtBytes(Math.max(0, e.quota - e.usage))}</b>`;
+    }
+    const per = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
+    html += `<span>Protegido contra borrado</span><b>${per === null ? '—' : per ? 'Sí' : 'No'}</b>`;
+  } catch (e) { html = '<span>No disponible</span><b></b>'; }
+  st.innerHTML = html;
+}
+
+function rerenderCurrent(keep = true) {
+  if (S.view === 'feed') renderFeed(keep);
+  else if (S.view === 'folder') renderFolder(keep);
+  else if (S.view === 'done') renderDone(keep);
+  else if (S.view === 'folders') renderFolders();
+  else if (S.view === 'settings') renderSettings();
+  updateCounter();
+}
+function markAllDirty() { S.dirty = { feed: true, folder: true, done: true }; }
+
+function showTab(name) {
+  S.scroll[S.view] = scrollY;
+  const prev = S.view;
+  S.view = name;
+  $$('.screen').forEach(s => { s.hidden = s.id !== 'scr-' + name; });
+  const tabName = name === 'folder' ? 'folders' : name;
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tabName));
+  if (name === 'feed' && S.dirty.feed) renderFeed();
+  if (name === 'folder') renderFolder();
+  if (name === 'done' && (S.dirty.done || prev !== 'done')) renderDone();
+  if (name === 'folders') renderFolders();
+  if (name === 'settings') renderSettings();
+  if (name === 'feed') updateReminder();
+  const y = name === 'folder' ? 0 : (S.scroll[name] || 0);
+  requestAnimationFrame(() => scrollTo(0, y));
+}
+
+function openFolder(id) {
+  if (S.view !== 'folder') S.scroll[S.view] = scrollY;
+  S.curFolder = id;
+  showTab('folder');
+}
+
+/* Tras cada cambio: quitar o repintar solo lo necesario */
+function afterChange(ids, { deleted = false } = {}) {
+  updateCounter();
+  for (const [k, v] of Object.entries(VIEWS)) {
+    const m = masonryOf(k);
+    for (const id of ids) {
+      const p = S.byId.get(id);
+      const has = m.has(id);
+      const ok = !deleted && p && v.pred(p);
+      if (has && !ok) m.remove(id);
+      else if (has) m.update(id);
+      else if (ok) S.dirty[k] = true;
+    }
+  }
+  if (S.view === 'feed') updateFeedEmpty();
+  if (S.view === 'folder') updateFolderCount();
+  if (S.view === 'done') updateDoneCount();
+  if (S.view === 'folders') renderFolders();
+  viewerAfterChange(ids, deleted);
+}
+
+/* =========================================================
+   AVISO CON DESHACER
+   ========================================================= */
+let toastT = null;
+function hideToast() { const el = $('#toast'); el.classList.remove('show'); setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 220); }
+function toast(msg, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>` + (undo ? `<button type="button" aria-label="Deshacer">${icon('undo')}</button>` : '');
+  el.hidden = false; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+  clearTimeout(toastT);
+  if (undo) el.querySelector('button').onclick = async () => {
+    clearTimeout(toastT); hideToast();
+    try { await undo(); toast('Deshecho'); } catch (e) { toast('No se pudo deshacer'); console.error(e); }
+  };
+  toastT = setTimeout(hideToast, undo ? 6000 : 2500);
+}
+
+/* =========================================================
+   HOJA INFERIOR Y DIÁLOGOS
+   ========================================================= */
+let sheetToken = 0, sheetOpenedAt = 0, sheetOnClose = null;
+function openSheet(html, { onClose } = {}) {
+  const sh = $('#sheet'), panel = sh.querySelector('.sheet-panel');
+  if (!sh.hidden && sheetOnClose) { const f = sheetOnClose; sheetOnClose = null; f(); }
+  const token = ++sheetToken;
+  panel.innerHTML = '<div class="grab"></div>' + html;
+  panel.scrollTop = 0;
+  sh.hidden = false; sheetOpenedAt = Date.now();
+  requestAnimationFrame(() => sh.classList.add('open'));
+  document.body.classList.add('locked');
+  sheetOnClose = onClose || null;
+  const close = () => {
+    if (token !== sheetToken) return;
+    sheetToken++;
+    sh.classList.remove('open');
+    if ($('#viewer').hidden) document.body.classList.remove('locked');
+    const cb = sheetOnClose; sheetOnClose = null;
+    setTimeout(() => { if (!sh.classList.contains('open')) { sh.hidden = true; } }, 230);
+    if (cb) cb();
+  };
+  sh.querySelector('.sheet-backdrop').onclick = () => { if (Date.now() - sheetOpenedAt > 450) close(); };
+  return { panel, close };
+}
+/* Evita que el dedo que abrió el menú pulse un botón sin querer */
+document.addEventListener('click', e => {
+  if (e.target.closest && e.target.closest('#sheet') && Date.now() - sheetOpenedAt < 450) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+
+function ask(title, text, buttons) {
+  return new Promise(res => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; res(v); } };
+    const { panel, close } = openSheet(
+      `<h3 class="sh-title">${esc(title)}</h3>${text ? `<p class="sh-text">${text}</p>` : ''}` +
+      `<div class="sh-btns">${buttons.map((b, i) => `<button class="btn ${b.kind || ''}" data-b="${i}">${esc(b.label)}</button>`).join('')}</div>`,
+      { onClose: () => finish(null) });
+    panel.onclick = e => {
+      const b = e.target.closest('[data-b]'); if (!b) return;
+      finish(buttons[+b.dataset.b].v ?? null); close();
+    };
+  });
+}
+
+/* =========================================================
+   MENÚ DE PULSACIÓN LARGA
+   ========================================================= */
+function openActions(id) {
+  const p = S.byId.get(id); if (!p) return;
+  const cf = p.folderId ? S.folderById.get(p.folderId) : null;
+  const info = (cf ? `<span class="chipc"><span class="sw" style="--fc:${cf.color}"></span>${esc(cf.name)}</span>` : 'Por decidir') +
+    (p.doneAt ? ` · Hecho el ${fmtDate(p.doneAt)}` : '');
+  const folders = sortedFolders();
+  const html =
+    `<div class="act-head"><img class="act-thumb" id="act-thumb" alt=""><div class="act-info">${info}</div></div>` +
+    `<div class="act-grid">` +
+    (p.doneAt
+      ? `<button class="act-btn" data-a="undone" aria-label="Devolver al feed">${icon('undo')}</button>`
+      : `<button class="act-btn" data-a="done" aria-label="Hecho">${icon('check')}</button>`) +
+    `<button class="act-btn danger" data-a="delete" aria-label="Borrar">${icon('trash')}</button></div>` +
+    `<p class="sh-sub">Mover a carpeta</p><div class="folder-list">` +
+    folders.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('') +
+    `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>` +
+    (p.folderId ? `<button class="frow" data-f="__none">${icon('undo')}<span class="fname">Quitar de la carpeta</span></button>` : '') +
+    `</div>`;
+  let thumbUrl = null;
+  const { panel, close } = openSheet(html, { onClose: () => { if (thumbUrl) URL.revokeObjectURL(thumbUrl); } });
+  getThumb(id).then(b => { if (b) { thumbUrl = URL.createObjectURL(b); const im = $('#act-thumb', panel); if (im) im.src = thumbUrl; } });
+  panel.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const a = b.dataset.a, f = b.dataset.f;
+    if (a === 'done') { close(); await doDone(id); }
+    else if (a === 'undone') { close(); await doUndone(id); }
+    else if (a === 'delete') { close(); await doDelete(id); }
+    else if (f === '__new') { close(); const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id); }
+    else if (f === '__none') { close(); await doUnfolder(id); }
+    else if (f) { close(); if (f !== p.folderId) await doMove(id, f); }
+  };
+}
+
+/* ---------- acciones sobre fotos ---------- */
+async function restorePhotos(prevs) {
+  const list = prevs.filter(pr => S.byId.has(pr.id)).map(pr => Object.assign(S.byId.get(pr.id), pr));
+  await putPhotos(list);
+  markAllDirty(); rerenderCurrent(true);
+  viewerAfterChange(list.map(p => p.id), false);
+}
+async function doMove(id, folderId) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.folderId = folderId;
+  await putPhotos([p]);
+  afterChange([id]);
+  const f = S.folderById.get(folderId);
+  toast(`A ${f ? f.name : 'la carpeta'}`, () => restorePhotos([prev]));
+}
+async function doUnfolder(id) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.folderId = null;
+  await putPhotos([p]); afterChange([id]);
+  toast(p.doneAt ? 'Quitada de la carpeta' : 'Vuelve a Por decidir', () => restorePhotos([prev]));
+}
+async function doDone(id) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.doneAt = Date.now();
+  await putPhotos([p]); afterChange([id]);
+  toast('Hecho', () => restorePhotos([prev]));
+}
+async function doUndone(id) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.doneAt = null;
+  await putPhotos([p]); afterChange([id]);
+  toast('Devuelta', () => restorePhotos([prev]));
+}
+async function deletePhotos(ids) {
+  const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
+  ids.forEach(id => { t.objectStore('photos').delete(id); t.objectStore('thumbs').delete(id); t.objectStore('originals').delete(id); });
+  await txDone(t);
+  const set = new Set(ids);
+  ids.forEach(id => { const p = S.byId.get(id); if (p) { S.keys.delete(p.key); S.deletedKeys.add(p.key); } });
+  S.photos = S.photos.filter(p => !set.has(p.id));
+  await saveDeleted();
+}
+async function doDelete(id) {
+  const p = S.byId.get(id); if (!p) return;
+  const [thumb, orig] = await Promise.all([getThumb(id), getOriginal(id)]);
+  await deletePhotos([id]);
+  afterChange([id], { deleted: true });
+  S.byId.delete(id);
+  toast('Borrada de la app', async () => {
+    const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
+    t.objectStore('photos').put(p);
+    if (thumb) t.objectStore('thumbs').put(thumb, id);
+    if (orig) t.objectStore('originals').put(orig, id);
+    await txDone(t);
+    S.byId.set(id, p); S.photos.push(p); sortPhotos();
+    S.keys.add(p.key); S.deletedKeys.delete(p.key); await saveDeleted();
+    markAllDirty(); rerenderCurrent(true);
+  });
+}
+
+/* =========================================================
+   CARPETAS
+   ========================================================= */
+function refreshSuggestions() {
+  const freq = new Map();
+  const add = s => String(s || '').toLowerCase().split(/[^a-záéíóúüñ0-9]+/i)
+    .forEach(w => { if (w.length >= 3) freq.set(w, (freq.get(w) || 0) + 1); });
+  S.folders.forEach(f => { add(f.name); add(f.next); add(f.note); });
+  const words = [...freq].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([w]) => w);
+  $('#sug-words').innerHTML = words.map(w => `<option value="${esc(w.charAt(0).toUpperCase() + w.slice(1))}">`).join('');
+}
+
+/* Activar respetando el máximo de 3 */
+async function setActive(f) {
+  if (f.state === 'active') return true;
+  const act = activeFolders().filter(x => x.id !== f.id);
+  if (act.length >= ACTIVE_LIMIT) {
+    const choice = await ask('Ya tienes 3 carpetas activas',
+      `Para activar «${esc(f.name)}», pasa otra a Algún día:`,
+      [...act.map(a => ({ label: `Pasar «${a.name}» a Algún día`, v: a.id })), { label: 'Cancelar', v: null }]);
+    if (!choice) return false;
+    const other = S.folderById.get(choice);
+    other.state = 'someday';
+    f.state = 'active';
+    await putFolders([other, f]);
+    toast(`«${other.name}» pasa a Algún día`);
+  } else {
+    f.state = 'active';
+    await putFolders([f]);
+  }
+  return true;
+}
+
+async function createFolder(name, color, wantActive) {
+  const f = { id: uid(), name, color, note: '', next: '', state: 'someday', createdAt: Date.now() };
+  S.folders.push(f); indexFolders();
+  await putFolders([f]);
+  if (wantActive) await setActive(f);
+  refreshSuggestions();
+  return f;
+}
+
+function newFolderDialog() {
+  return new Promise(res => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; res(v); } };
+    const used = new Set(S.folders.map(f => f.color));
+    let color = (COLORS.find(c => !used.has(c.c)) || COLORS[S.folders.length % COLORS.length]).c;
+    let state = activeFolders().length < ACTIVE_LIMIT ? 'active' : 'someday';
+    refreshSuggestions();
+    const { panel, close } = openSheet(
+      `<h3 class="sh-title">Nueva carpeta</h3>
+       <input class="inp" id="nf-name" placeholder="Nombre" list="sug-words" autocomplete="off" maxlength="40">
+       <div class="swatches">${COLORS.map(c => `<button class="swb" data-c="${c.c}" style="--fc:${c.c}" aria-label="${c.n}"></button>`).join('')}</div>
+       <div class="seg" id="nf-state"><button data-s="active">Activa</button><button data-s="someday">Algún día</button></div>
+       <div class="sh-btns"><button class="btn primary" data-b="ok">Crear</button><button class="btn" data-b="cancel">Cancelar</button></div>`,
+      { onClose: () => finish(null) });
+    const paint = () => {
+      $$('.swb', panel).forEach(b => b.classList.toggle('on', b.dataset.c === color));
+      $$('#nf-state button', panel).forEach(b => b.classList.toggle('on', b.dataset.s === state));
+    };
+    paint();
+    setTimeout(() => $('#nf-name', panel).focus(), 300);
+    panel.onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.c) { color = b.dataset.c; paint(); }
+      else if (b.dataset.s) { state = b.dataset.s; paint(); }
+      else if (b.dataset.b === 'cancel') close();
+      else if (b.dataset.b === 'ok') {
+        const name = $('#nf-name', panel).value.trim();
+        if (!name) { $('#nf-name', panel).focus(); return; }
+        done = true;          // que cerrar la hoja no devuelva "nada"
+        close();
+        const f = await createFolder(name, color, state === 'active');
+        res(f);
+      }
+    };
+  });
+}
+
+function colorDialog(f) {
+  const { panel, close } = openSheet(
+    `<h3 class="sh-title">Color de la carpeta</h3><div class="swatches">${COLORS.map(c => `<button class="swb ${c.c === f.color ? 'on' : ''}" data-c="${c.c}" style="--fc:${c.c}" aria-label="${c.n}"></button>`).join('')}</div>`);
+  panel.onclick = async e => {
+    const b = e.target.closest('[data-c]'); if (!b) return;
+    f.color = b.dataset.c; await putFolders([f]); close();
+    renderFolder(true); markAllDirty(); S.dirty.folder = false;
+  };
+}
+
+async function deleteFolder(f) {
+  const ids = S.photos.filter(p => p.folderId === f.id);
+  const ok = await ask(`Borrar «${f.name}»`,
+    `La carpeta y su nota desaparecen. ${ids.length ? `Sus ${plural(ids.length, 'foto vuelve', 'fotos vuelven')} a Por decidir (las de Hechos siguen en Hechos).` : ''} Las fotos no se borran.`,
+    [{ label: 'Borrar carpeta', kind: 'danger', v: true }, { label: 'Cancelar', v: false }]);
+  if (!ok) return;
+  const prevF = { ...f }, prevP = ids.map(p => ({ ...p }));
+  ids.forEach(p => { p.folderId = null; });
+  await putPhotos(ids);
+  await delFolderDB(f.id);
+  S.folders = S.folders.filter(x => x.id !== f.id); indexFolders();
+  const wasShown = S.filters.show.includes(f.id);
+  S.filters.show = S.filters.show.filter(x => x !== f.id); await saveFilters();
+  markAllDirty(); showTab('folders'); updateCounter();
+  toast('Carpeta borrada', async () => {
+    S.folders.push(prevF); indexFolders(); await putFolders([prevF]);
+    if (wasShown) { S.filters.show.push(prevF.id); await saveFilters(); }
+    await restorePhotos(prevP);
+  });
+}
+
+/* Guardado automático de los campos de la carpeta */
+const saveTimers = {};
+function debounceSave(key, fn, ms = 450) { clearTimeout(saveTimers[key]); saveTimers[key] = setTimeout(fn, ms); }
+function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.max(140, t.scrollHeight + 2) + 'px'; }
+
+/* =========================================================
+   FILTROS
+   ========================================================= */
+function openFilters() {
+  const { panel } = openSheet('');
+  const draw = () => {
+    const f = S.filters;
+    const rows = [{ id: '__pending', name: 'Por decidir', color: null, count: pendingCount(), on: f.pending },
+      ...sortedFolders().map(x => ({ id: x.id, name: x.name, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
+    panel.innerHTML = '<div class="grab"></div>' +
+      `<h3 class="sh-title">Qué ver en el feed</h3>
+       <div class="sh-btns two"><button class="btn" data-b="all">Seleccionar todo</button><button class="btn" data-b="none">Deseleccionar todo</button></div>
+       <div class="checks">${rows.map(r => `<div class="crow">
+         <label class="chk"><input type="checkbox" data-r="${r.id}" ${r.on ? 'checked' : ''}>
+         <span class="sw ${r.color ? '' : 'pending'}" ${r.color ? `style="--fc:${r.color}"` : ''}></span>
+         <span class="fname">${esc(r.name)}</span><span class="muted">${r.count.toLocaleString('es-ES')}</span></label>
+         <button class="solo" data-solo="${r.id}" aria-label="Ver solo esta">Solo</button></div>`).join('')}</div>`;
+  };
+  const apply = async () => { await saveFilters(); renderFeed(false); scrollTo(0, 0); draw(); };
+  draw();
+  panel.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.b === 'all') { S.filters.pending = true; S.filters.show = S.folders.map(f => f.id); await apply(); }
+    else if (b.dataset.b === 'none') { S.filters.pending = false; S.filters.show = []; await apply(); }
+    else if (b.dataset.solo) {
+      const id = b.dataset.solo;
+      S.filters.pending = id === '__pending';
+      S.filters.show = id === '__pending' ? [] : [id];
+      await apply();
+    }
+  };
+  panel.onchange = async e => {
+    const c = e.target.closest('input[data-r]'); if (!c) return;
+    const id = c.dataset.r;
+    if (id === '__pending') S.filters.pending = c.checked;
+    else S.filters.show = c.checked ? [...new Set([...S.filters.show, id])] : S.filters.show.filter(x => x !== id);
+    await apply();
+  };
+}
+
+/* =========================================================
+   IMPORTAR FOTOS
+   ========================================================= */
+async function decode(blob) {
+  if (window.createImageBitmap) {
+    try { const b = await createImageBitmap(blob); return { src: b, w: b.width, h: b.height, close: () => b.close && b.close() }; }
+    catch (e) { /* se intenta con <img> */ }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('decode')); i.src = url; });
+    if (img.decode) { try { await img.decode(); } catch (e) {} }
+    return { src: img, w: img.naturalWidth, h: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
+  } catch (e) { URL.revokeObjectURL(url); throw e; }
+}
+async function makeThumb(blob) {
+  const d = await decode(blob);
+  try {
+    if (!d.w || !d.h) throw new Error('size');
+    const sc = Math.min(1, THUMB_W / d.w);
+    const cw = Math.max(1, Math.round(d.w * sc)), ch = Math.max(1, Math.round(d.h * sc));
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(d.src, 0, 0, cw, ch);
+    const thumb = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+    c.width = c.height = 0;
+    if (!thumb) throw new Error('thumb');
+    return { thumb, w: d.w, h: d.h };
+  } finally { d.close(); }
+}
+const isQuota = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
+const isImageFile = f => (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp)$/i.test(f.name);
+
+function takeRestore(p) {
+  const pr = S.pendingRestore || {};
+  let k = p.key, e = pr[k];
+  if (!e) {
+    const cand = Object.keys(pr).filter(x => x.slice(0, x.lastIndexOf('|')) === p.name);
+    if (cand.length === 1) { k = cand[0]; e = pr[k]; }
+  }
+  if (!e) return false;
+  p.folderId = e.folder && S.folderById.has(e.folder) ? e.folder : null;
+  p.doneAt = e.doneAt || null;
+  delete pr[k];
+  return true;
+}
+
+async function importFiles(fileList) {
+  const files = [...fileList];
+  const seen = new Set();
+  const todo = []; let dup = 0, wasDeleted = 0, notImg = 0;
+  for (const f of files) {
+    if (!isImageFile(f)) { notImg++; continue; }
+    const key = f.name + '|' + f.size;
+    if (S.keys.has(key) || seen.has(key)) { dup++; continue; }
+    if (S.deletedKeys.has(key)) { wasDeleted++; continue; }
+    seen.add(key); todo.push(f);
+  }
+  if (!todo.length) {
+    await ask('Nada nuevo que importar', summaryText(0, dup, wasDeleted, notImg, 0), [{ label: 'Vale', kind: 'primary' }]);
+    return;
+  }
+  // ¿Cabe?
+  try {
+    const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    const need = todo.reduce((n, f) => n + f.size, 0) + todo.length * 60000;
+    if (est && est.quota && need > est.quota - est.usage) {
+      const go = await ask('Puede que no quepa',
+        `Esta tanda necesita unos ${fmtBytes(need)} y la app tiene disponibles unos ${fmtBytes(est.quota - est.usage)}. Si se llena, la importación se para y lo ya importado se queda guardado.`,
+        [{ label: 'Importar igualmente', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
+      if (!go) return;
+    }
+  } catch (e) {}
+  // Pedir almacenamiento persistente
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+
+  S.importing = true;
+  let wake = null;
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  const prog = $('#progress'); prog.hidden = false;
+  let stop = false; $('#prog-cancel').onclick = () => { stop = true; $('#prog-cancel').textContent = 'Parando…'; };
+  $('#prog-cancel').textContent = 'Parar';
+  let ok = 0, err = 0, full = false, restored = 0;
+  const setProg = i => {
+    $('#prog-fill').style.width = (i / todo.length * 100).toFixed(1) + '%';
+    $('#prog-text').textContent = `${i.toLocaleString('es-ES')} de ${todo.length.toLocaleString('es-ES')}`;
+  };
+  setProg(0);
+  let base = Date.now();
+  for (let i = 0; i < todo.length; i++) {
+    if (stop) break;
+    const f = todo[i];
+    try {
+      const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' });
+      const { thumb, w, h } = await makeThumb(blob);
+      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: blob.type, w, h, folderId: null, doneAt: null, addedAt: base + i };
+      if (takeRestore(p)) restored++;
+      const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
+      t.objectStore('photos').put(p);
+      t.objectStore('thumbs').put(thumb, p.id);
+      t.objectStore('originals').put(blob, p.id);
+      await txDone(t);
+      S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key);
+      ok++;
+    } catch (e) {
+      if (isQuota(e)) { full = true; break; }
+      err++; console.warn('No se pudo importar', f.name, e);
+    }
+    setProg(i + 1);
+    if (i % 8 === 7) await sleep(0);
+  }
+  try { await metaSet('pendingRestore', S.pendingRestore); } catch (e) {}
+  prog.hidden = true;
+  try { if (wake) await wake.release(); } catch (e) {}
+  S.importing = false;
+  markAllDirty(); rerenderCurrent(false);
+  let text = summaryText(ok, dup, wasDeleted, notImg, err);
+  if (restored) text += `<br>${plural(restored, 'foto recuperó', 'fotos recuperaron')} su carpeta de la copia.`;
+  if (stop) text += '<br>Has parado la importación: puedes seguir eligiendo las mismas fotos, las ya importadas se ignoran.';
+  if (full) text = '<b>El almacenamiento se ha llenado.</b> Lo importado hasta ahora está guardado.<br>' + text;
+  await ask(full ? 'Sin espacio' : 'Importación terminada', text, [{ label: 'Vale', kind: 'primary' }]);
+  if (S.reloadPending) location.reload();
+}
+function summaryText(ok, dup, del, notImg, err) {
+  const parts = [`Importadas: <b>${ok.toLocaleString('es-ES')}</b>`];
+  if (dup) parts.push(`Repetidas ignoradas: ${dup.toLocaleString('es-ES')}`);
+  if (del) parts.push(`Ignoradas porque las borraste antes: ${del.toLocaleString('es-ES')}`);
+  if (notImg) parts.push(`No eran imágenes: ${notImg}`);
+  if (err) parts.push(`No se pudieron leer: ${err}`);
+  return parts.join('<br>');
+}
+
+/* =========================================================
+   COPIA DE SEGURIDAD
+   ========================================================= */
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function downloadBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function exportBackup() {
+  const photos = S.photos.filter(p => p.folderId || p.doneAt).map(p => ({ name: p.name, size: p.size, folder: p.folderId || null, doneAt: p.doneAt || null }));
+  for (const [k, e] of Object.entries(S.pendingRestore || {})) {
+    const cut = k.lastIndexOf('|');
+    photos.push({ name: k.slice(0, cut), size: +k.slice(cut + 1), folder: e.folder || null, doneAt: e.doneAt || null });
+  }
+  const data = {
+    app: 'MyInterest', format: 1, version: VERSION, exportedAt: new Date().toISOString(),
+    folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt })),
+    photos, deleted: [...S.deletedKeys]
+  };
+  const name = `myinterest-copia-${todayStr()}.json`;
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  let saved = false;
+  try {
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file] });
+      saved = true;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') { toast('Copia cancelada'); return; }
+  }
+  if (!saved) { downloadBlob(blob, name); saved = true; }
+  S.lastExport = Date.now(); await metaSet('lastExport', S.lastExport);
+  updateReminder();
+  if (S.view === 'settings') renderSettings();
+  toast('Copia exportada');
+}
+
+async function importBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch (e) { data = null; }
+  if (!data || data.app !== 'MyInterest' || !Array.isArray(data.folders)) {
+    await ask('Archivo no válido', 'Este archivo no es una copia de MyInterest.', [{ label: 'Vale', kind: 'primary' }]);
+    return;
+  }
+  const go = await ask('Importar copia',
+    `Copia del ${fmtDate(data.exportedAt)} con ${plural(data.folders.length, 'carpeta', 'carpetas')}. Se combina con lo que ya tienes: las carpetas con el mismo nombre se actualizan con los datos de la copia.`,
+    [{ label: 'Importar copia', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
+  if (!go) return;
+
+  // Carpetas
+  const idMap = new Map(); const touched = [];
+  for (const bf of data.folders) {
+    let f = S.folderById.get(bf.id) || S.folders.find(x => x.name.toLowerCase() === String(bf.name || '').toLowerCase());
+    if (!f) { f = { id: bf.id || uid(), createdAt: bf.createdAt || Date.now() }; S.folders.push(f); }
+    Object.assign(f, {
+      name: String(bf.name || 'Sin nombre').slice(0, 40),
+      color: bf.color || COLORS[0].c, note: bf.note || '', next: bf.next || '',
+      state: bf.state === 'active' ? 'active' : 'someday'
+    });
+    idMap.set(bf.id, f.id); touched.push(f);
+  }
+  let demoted = 0;
+  const act = activeFolders();
+  if (act.length > ACTIVE_LIMIT) act.slice(ACTIVE_LIMIT).forEach(f => { f.state = 'someday'; demoted++; });
+  indexFolders();
+  await putFolders(S.folders);
+
+  // Fotos
+  const byKey = new Map(), byName = new Map();
+  for (const x of data.photos || []) {
+    if (!x || !x.name) continue;
+    const e = { folder: x.folder ? (idMap.get(x.folder) || null) : null, doneAt: x.doneAt || null };
+    byKey.set(x.name + '|' + x.size, e);
+    byName.set(x.name, byName.has(x.name) ? 'dup' : e);
+  }
+  const changed = [], matchedNames = new Set();
+  for (const p of S.photos) {
+    let e = byKey.get(p.key);
+    if (!e) { const n = byName.get(p.name); if (n && n !== 'dup') e = n; }
+    if (e) { p.folderId = e.folder; p.doneAt = e.doneAt; changed.push(p); matchedNames.add(p.name); }
+  }
+  await putPhotos(changed);
+  const rest = { ...(S.pendingRestore || {}) };
+  for (const [k, e] of byKey) {
+    const name = k.slice(0, k.lastIndexOf('|'));
+    if (!S.keys.has(k) && !matchedNames.has(name)) rest[k] = e;
+  }
+  S.pendingRestore = rest; await metaSet('pendingRestore', rest);
+
+  // Borradas
+  const del = (data.deleted || []).filter(k => typeof k === 'string');
+  del.forEach(k => S.deletedKeys.add(k)); await saveDeleted();
+  const again = S.photos.filter(p => del.includes(p.key)).map(p => p.id);
+  if (again.length) {
+    const yes = await ask('Fotos que habías borrado',
+      `Hay ${plural(again.length, 'foto', 'fotos')} en la app que estaban borradas en la copia. ¿Las borro otra vez?`,
+      [{ label: 'Borrarlas', kind: 'danger', v: true }, { label: 'Dejarlas', v: false }]);
+    if (yes) { await deletePhotos(again); again.forEach(id => S.byId.delete(id)); }
+  }
+
+  markAllDirty(); rerenderCurrent(false); refreshSuggestions();
+  const pend = Object.keys(rest).length;
+  await ask('Copia importada',
+    `Carpetas: ${data.folders.length}<br>Fotos colocadas ya: ${changed.length.toLocaleString('es-ES')}` +
+    (pend ? `<br>Pendientes de colocar: ${pend.toLocaleString('es-ES')}. Se colocarán solas cuando importes esas fotos.` : '') +
+    (demoted ? `<br>${plural(demoted, 'carpeta pasó', 'carpetas pasaron')} a Algún día por el máximo de 3 activas.` : ''),
+    [{ label: 'Vale', kind: 'primary' }]);
+}
+
+/* Recordatorio de exportar */
+function updateReminder() {
+  const el = $('#reminder');
+  const ref = S.lastExport || S.firstUse;
+  const days = Math.floor((Date.now() - ref) / 864e5);
+  const show = S.photos.length > 0 && days >= REMINDER_DAYS && Date.now() > S.snoozeUntil;
+  el.hidden = !show;
+  if (show) $('.rem-text', el).textContent = S.lastExport ? `Hace ${days} días que no exportas tu copia.` : 'Aún no has exportado ninguna copia.';
+}
+
+/* =========================================================
+   VISOR A PANTALLA COMPLETA (zoom y deslizar)
+   ========================================================= */
+const V = { list: [], i: 0, ctx: 'feed', s: 1, tx: 0, ty: 0, url: null, token: 0 };
+const vImg = () => $('#v-img');
+
+function openViewer(ctx, id) {
+  const m = masonryOf(ctx); if (!m) return;
+  V.ctx = ctx; V.list = m.items.slice(); V.i = Math.max(0, V.list.indexOf(id));
+  $('#viewer').hidden = false; $('#viewer').classList.remove('hide-ui');
+  document.body.classList.add('locked');
+  vLoad();
+}
+function closeViewer() {
+  $('#viewer').hidden = true;
+  if ($('#sheet').hidden) document.body.classList.remove('locked');
+  V.token++;
+  if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
+  vImg().removeAttribute('src');
+}
+function vApply(anim = false) {
+  const img = vImg();
+  img.classList.toggle('anim', anim);
+  img.style.transform = `translate(${V.tx}px, ${V.ty}px) scale(${V.s})`;
+}
+function vReset(anim = false) { V.s = 1; V.tx = 0; V.ty = 0; vApply(anim); $('#viewer').style.background = '#000'; }
+function vClamp() {
+  const img = vImg(), st = $('#v-stage');
+  const mx = Math.max(0, (img.offsetWidth * V.s - st.clientWidth) / 2);
+  const my = Math.max(0, (img.offsetHeight * V.s - st.clientHeight) / 2);
+  V.tx = clamp(V.tx, -mx, mx); V.ty = clamp(V.ty, -my, my);
+}
+async function vLoad() {
+  const id = V.list[V.i]; if (!id) { closeViewer(); return; }
+  const token = ++V.token;
+  vReset();
+  $('#v-count').textContent = `${(V.i + 1).toLocaleString('es-ES')} / ${V.list.length.toLocaleString('es-ES')}`;
+  const img = vImg();
+  const th = await getThumb(id);
+  if (token !== V.token) return;
+  if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
+  if (th) { V.url = URL.createObjectURL(th); img.src = V.url; }
+  const o = await getOriginal(id);
+  if (token !== V.token || !o) return;
+  const u = URL.createObjectURL(o);
+  const pre = new Image();
+  pre.onload = () => {
+    if (token !== V.token) { URL.revokeObjectURL(u); return; }
+    const old = V.url; V.url = u; img.src = u;
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 500);
+  };
+  pre.onerror = () => URL.revokeObjectURL(u);
+  pre.src = u;
+}
+function vGo(d) {
+  const n = V.i + d;
+  if (n < 0 || n >= V.list.length) { vReset(true); return; }
+  V.i = n; vLoad();
+}
+function viewerAfterChange(ids, deleted) {
+  if ($('#viewer').hidden) return;
+  const cur = V.list[V.i];
+  let changed = false;
+  for (const id of ids) {
+    const p = S.byId.get(id);
+    const ok = !deleted && p && VIEWS[V.ctx].pred(p);
+    const at = V.list.indexOf(id);
+    if (at >= 0 && !ok) { V.list.splice(at, 1); if (at < V.i) V.i--; changed = true; }
+  }
+  if (!changed) return;
+  if (!V.list.length) { closeViewer(); return; }
+  if (V.list[V.i] !== cur || !V.list.includes(cur)) { V.i = clamp(V.i, 0, V.list.length - 1); vLoad(); }
+  else $('#v-count').textContent = `${V.i + 1} / ${V.list.length}`;
+}
+
+function setupViewerGestures() {
+  const st = $('#v-stage');
+  const g = { mode: 'none', lastTap: 0 };
+  const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  const mid = (a, b) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+  const center = () => { const r = st.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+
+  st.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (e.touches.length === 2) {
+      const [a, b] = e.touches;
+      g.mode = 'pinch'; g.d0 = dist(a, b) || 1; g.s0 = V.s; g.tx0 = V.tx; g.ty0 = V.ty;
+      const m = mid(a, b), c = center(); g.p0 = { x: m.x - c.x, y: m.y - c.y };
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      g.mode = V.s > 1.01 ? 'pan' : 'swipe';
+      g.x0 = t.clientX; g.y0 = t.clientY; g.tx0 = V.tx; g.ty0 = V.ty; g.dx = 0; g.dy = 0; g.moved = false;
+    }
+  }, { passive: false });
+
+  st.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (g.mode === 'pinch' && e.touches.length === 2) {
+      const [a, b] = e.touches;
+      const s = clamp(g.s0 * dist(a, b) / g.d0, 1, 6);
+      const m = mid(a, b), c = center(); const p = { x: m.x - c.x, y: m.y - c.y };
+      V.tx = p.x - (g.p0.x - g.tx0) * (s / g.s0);
+      V.ty = p.y - (g.p0.y - g.ty0) * (s / g.s0);
+      V.s = s; vClamp(); vApply();
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - g.x0, dy = t.clientY - g.y0;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) g.moved = true;
+      if (g.mode === 'pan') { V.tx = g.tx0 + dx; V.ty = g.ty0 + dy; vClamp(); vApply(); }
+      else if (g.mode === 'swipe') {
+        g.dx = dx; g.dy = dy;
+        if (Math.abs(dx) >= Math.abs(dy)) { V.tx = dx; V.ty = 0; }
+        else if (dy > 0) { V.tx = 0; V.ty = dy; $('#viewer').style.background = `rgba(0,0,0,${clamp(1 - dy / 500, .3, 1)})`; }
+        vApply();
+      }
+    }
+  }, { passive: false });
+
+  st.addEventListener('touchend', e => {
+    e.preventDefault();
+    if (e.touches.length === 1 && g.mode === 'pinch') {
+      const t = e.touches[0];
+      g.mode = V.s > 1.01 ? 'pan' : 'none';
+      g.x0 = t.clientX; g.y0 = t.clientY; g.tx0 = V.tx; g.ty0 = V.ty; g.moved = true;
+      return;
+    }
+    if (e.touches.length) return;
+    if (g.mode === 'pinch' || g.mode === 'pan') {
+      if (V.s < 1.05) vReset(true); else { vClamp(); vApply(true); }
+    } else if (g.mode === 'swipe') {
+      if (!g.moved) {
+        const now = Date.now();
+        if (now - g.lastTap < 300) {
+          g.lastTap = 0; clearTimeout(g.tapT);
+          if (V.s > 1.01) vReset(true);
+          else {
+            const t = e.changedTouches[0], c = center();
+            V.s = 2.5; V.tx = -(t.clientX - c.x) * 1.5; V.ty = -(t.clientY - c.y) * 1.5; vClamp(); vApply(true);
+          }
+        } else {
+          g.lastTap = now;
+          g.tapT = setTimeout(() => $('#viewer').classList.toggle('hide-ui'), 300);
+        }
+      } else if (g.dx < -60 && Math.abs(g.dx) > Math.abs(g.dy)) vGo(1);
+      else if (g.dx > 60 && Math.abs(g.dx) > Math.abs(g.dy)) vGo(-1);
+      else if (g.dy > 120 && Math.abs(g.dy) > Math.abs(g.dx)) closeViewer();
+      else vReset(true);
+    }
+    g.mode = 'none';
+  }, { passive: false });
+
+  // Ratón / trackpad del iPad
+  st.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (e.ctrlKey) { V.s = clamp(V.s * (1 - e.deltaY / 200), 1, 6); if (V.s <= 1.01) vReset(); else { vClamp(); vApply(); } }
+    else if (V.s > 1.01) { V.tx -= e.deltaX; V.ty -= e.deltaY; vClamp(); vApply(); }
+  }, { passive: false });
+  document.addEventListener('keydown', e => {
+    if ($('#viewer').hidden || !$('#sheet').hidden) return;
+    if (e.key === 'ArrowRight') vGo(1);
+    else if (e.key === 'ArrowLeft') vGo(-1);
+    else if (e.key === 'Escape') closeViewer();
+  });
+}
+
+/* =========================================================
+   TUTORIAL (recorrido resaltado)
+   ========================================================= */
+const TOUR = [
+  { sel: '#counter', t: 'Este número es lo que te queda por decidir. Baja cada vez que mueves, borras o terminas una foto.' },
+  { sel: '#btn-import', t: 'Importa fotos desde Archivos. Puedes elegir muchas a la vez; las repetidas se ignoran solas.' },
+  { sel: '#btn-filter', t: 'Elige qué se ve en el feed: solo Por decidir, alguna carpeta o todo. Las fotos con carpeta llevan un borde de su color.' },
+  { sel: '#feed', t: 'Toca una foto para verla en grande. Mantenla pulsada medio segundo para borrarla, moverla a una carpeta o marcarla como Hecho.' },
+  { sel: '[data-tab="folders"]', t: 'Tus carpetas, con su nota y lo próximo que vas a hacer. Máximo 3 activas; el resto, Algún día.' },
+  { sel: '[data-tab="done"]', t: 'Todo lo que has completado, con su fecha.' },
+  { sel: '[data-tab="settings"]', t: 'Exportar e importar tu copia, el espacio que ocupa la app y este tutorial.' }
+];
+async function startTour(force = false) {
+  if (!force && await metaGet('tourDone', false)) return;
+  if (S.view !== 'feed') showTab('feed');
+  scrollTo(0, 0);
+  await sleep(250);
+  const steps = TOUR.filter(s => { const el = $(s.sel); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
+  if (!steps.length) return;
+  const tour = $('#tour'), hole = $('.tour-hole', tour), box = $('.tour-box', tour);
+  $('#tour-never').checked = false;
+  tour.hidden = false; document.body.classList.add('locked');
+  let i = 0;
+  const show = () => {
+    const s = steps[i], r = $(s.sel).getBoundingClientRect();
+    const top = Math.max(r.top - 6, 6), bottom = Math.min(r.bottom + 6, innerHeight - 6);
+    Object.assign(hole.style, { left: Math.max(r.left - 6, 4) + 'px', top: top + 'px', width: Math.min(r.width + 12, innerWidth - 8) + 'px', height: Math.max(0, bottom - top) + 'px' });
+    $('#tour-step').textContent = `${i + 1} de ${steps.length}`;
+    $('#tour-text').textContent = s.t;
+    $('#tour-next').textContent = i === steps.length - 1 ? 'Entendido' : 'Siguiente';
+    if (bottom < innerHeight * 0.55) { box.style.top = (bottom + 14) + 'px'; box.style.bottom = 'auto'; }
+    else if (top > innerHeight * 0.45) { box.style.top = 'auto'; box.style.bottom = (innerHeight - top + 14) + 'px'; }
+    else { box.style.top = 'auto'; box.style.bottom = 'calc(env(safe-area-inset-bottom) + 90px)'; }
+  };
+  const end = async finished => {
+    tour.hidden = true; document.body.classList.remove('locked');
+    if (finished || $('#tour-never').checked) await metaSet('tourDone', true);
+  };
+  $('#tour-next').onclick = () => { i++; if (i >= steps.length) end(true); else show(); };
+  $('#tour-x').onclick = () => end(false);
+  show();
+}
+
+/* =========================================================
+   CONEXIÓN DE BOTONES
+   ========================================================= */
+function bindUI() {
+  $$('#tabs button').forEach(b => b.addEventListener('click', () => {
+    const t = b.dataset.tab;
+    if (t === S.view) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    showTab(t);
+  }));
+
+  $('#btn-import').onclick = () => $('#file-photos').click();
+  $('#file-photos').onchange = async e => {
+    const files = e.target.files; if (!files || !files.length) return;
+    const copy = [...files]; e.target.value = '';
+    await importFiles(copy);
+  };
+  $('#btn-filter').onclick = openFilters;
+  $('#feed-empty').onclick = async e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    if (b.dataset.act === 'import') $('#file-photos').click();
+    if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
+  };
+  $('#rem-export').onclick = exportBackup;
+  $('#rem-close').onclick = async () => { S.snoozeUntil = Date.now() + 3 * 864e5; await metaSet('snoozeUntil', S.snoozeUntil); updateReminder(); };
+
+  // Carpetas
+  $('#btn-new-folder').onclick = async () => { const f = await newFolderDialog(); if (f) renderFolders(); };
+  $('#folders-list').onclick = e => { const c = e.target.closest('[data-f]'); if (c) openFolder(c.dataset.f); };
+  $('#fd-back').onclick = () => showTab('folders');
+  $('#fd-color').onclick = () => { const f = S.folderById.get(S.curFolder); if (f) colorDialog(f); };
+  $('#fd-delete').onclick = () => { const f = S.folderById.get(S.curFolder); if (f) deleteFolder(f); };
+  $('#fd-name').addEventListener('input', () => debounceSave('name', async () => {
+    const f = S.folderById.get(S.curFolder); const v = $('#fd-name').value.trim();
+    if (f && v) { f.name = v.slice(0, 40); await putFolders([f]); refreshSuggestions(); }
+  }));
+  $('#fd-name').addEventListener('blur', () => { const f = S.folderById.get(S.curFolder); if (f && !$('#fd-name').value.trim()) $('#fd-name').value = f.name; });
+  $('#fd-next').addEventListener('input', () => debounceSave('next', async () => {
+    const f = S.folderById.get(S.curFolder); if (f) { f.next = $('#fd-next').value.trim(); await putFolders([f]); }
+  }));
+  $('#fd-note').addEventListener('input', () => {
+    autoGrow($('#fd-note'));
+    const fid = S.curFolder, val = $('#fd-note').value;
+    debounceSave('note', async () => { const f = S.folderById.get(fid); if (f) { f.note = val; await putFolders([f]); } });
+  });
+  $('#fd-state').onclick = async e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    const f = S.folderById.get(S.curFolder); if (!f) return;
+    if (b.dataset.s === 'active') await setActive(f);
+    else if (f.state !== 'someday') { f.state = 'someday'; await putFolders([f]); }
+    $$('#fd-state button').forEach(x => x.classList.toggle('on', x.dataset.s === f.state));
+  };
+
+  // Ajustes
+  $('#set-export').onclick = exportBackup;
+  $('#set-import-backup').onclick = () => $('#file-backup').click();
+  $('#file-backup').onchange = async e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) await importBackup(f); };
+  $('#set-tour').onclick = () => startTour(true);
+  $('#set-forget').onclick = async () => {
+    const ok = await ask('Olvidar fotos borradas', 'Si vuelves a importarlas, entrarán de nuevo como Por decidir.', [{ label: 'Olvidar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
+    if (!ok) return;
+    S.deletedKeys.clear(); await saveDeleted(); renderSettings();
+  };
+
+  // Visor
+  $('#v-close').onclick = closeViewer;
+  $('#v-act').onclick = () => { const id = V.list[V.i]; if (id) openActions(id); };
+  setupViewerGestures();
+
+  // iOS: que no amplíe toda la página con dos dedos
+  document.addEventListener('gesturestart', e => e.preventDefault());
+  document.addEventListener('contextmenu', e => { if (e.target.closest('.tile, #viewer')) e.preventDefault(); });
+
+  let rT;
+  addEventListener('resize', () => {
+    clearTimeout(rT);
+    rT = setTimeout(() => { const m = masonryOf(S.view); if (m && m.n !== m.colCount()) rerenderCurrent(true); }, 200);
+  });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') updateReminder(); });
+}
+
+/* =========================================================
+   SERVICE WORKER (sin conexión + actualización automática)
+   ========================================================= */
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
+  }).catch(e => console.warn('SW', e));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had || reloading) return;
+    if (S.importing) { S.reloadPending = true; return; }
+    reloading = true; location.reload();
+  });
+}
+
+/* =========================================================
+   ARRANQUE
+   ========================================================= */
+async function init() {
+  const t0 = Date.now();
+  $$('[data-i]').forEach(el => { el.outerHTML = icon(el.dataset.i); });
+  $('#splash-ver').textContent = VERSION;
+  $('#set-version').textContent = VERSION;
+  $('#feed-ver').textContent = VERSION;
+  try { db = await openDB(); }
+  catch (e) {
+    $('#splash-msg').textContent = 'No se pudo abrir la base de datos. Cierra la app del todo y vuelve a abrirla.';
+    console.error(e); return;
+  }
+  const [photos, folders] = await Promise.all([getAll('photos'), getAll('folders')]);
+  S.photos = photos; sortPhotos();
+  photos.forEach(p => { S.byId.set(p.id, p); S.keys.add(p.key); });
+  S.folders = folders; indexFolders();
+  S.filters = await metaGet('filters', { pending: true, show: [] });
+  S.filters.show = (S.filters.show || []).filter(id => S.folderById.has(id));
+  S.deletedKeys = new Set(await metaGet('deletedKeys', []));
+  S.pendingRestore = await metaGet('pendingRestore', {}) || {};
+  S.lastExport = await metaGet('lastExport', 0);
+  S.snoozeUntil = await metaGet('snoozeUntil', 0);
+  S.firstUse = await metaGet('firstUse', 0);
+  if (!S.firstUse) { S.firstUse = Date.now(); await metaSet('firstUse', S.firstUse); }
+
+  MF = new Masonry($('#feed'), 'feed');
+  MD = new Masonry($('#folder-grid'), 'folder');
+  MH = new Masonry($('#done-grid'), 'done', { caption: p => fmtDate(p.doneAt) + (p.folderId && S.folderById.get(p.folderId) ? ' · ' + S.folderById.get(p.folderId).name : '') });
+
+  bindUI();
+  refreshSuggestions();
+  showTab('feed');
+  const wait = 600 - (Date.now() - t0);
+  if (wait > 0) await sleep(wait);
+  $('#splash').classList.add('out');
+  setTimeout(() => { $('#splash').hidden = true; }, 400);
+  registerSW();
+  setTimeout(() => startTour(false), 450);
+}
+
+init();

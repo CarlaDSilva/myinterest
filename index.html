@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<title>MyInterest</title>
+<meta name="theme-color" content="#0f130f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MyInterest">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Pantalla de carga -->
+<div id="splash">
+  <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+    <rect class="b b1" x="10" y="12" width="12" height="26" rx="4"/>
+    <rect class="b b2" x="26" y="12" width="12" height="16" rx="4"/>
+    <rect class="b b3" x="42" y="12" width="12" height="32" rx="4"/>
+    <rect class="b b4" x="10" y="42" width="12" height="10" rx="4"/>
+    <rect class="b b5" x="26" y="32" width="12" height="20" rx="4"/>
+    <rect class="b b6" x="42" y="48" width="12" height="4" rx="2"/>
+  </svg>
+  <div class="splash-name">MyInterest</div>
+  <div class="splash-ver" id="splash-ver"></div>
+  <div class="splash-msg" id="splash-msg"></div>
+</div>
+
+<main id="app">
+
+  <!-- FEED -->
+  <section id="scr-feed" class="screen">
+    <header class="bar">
+      <div><div class="counter" id="counter">Quedan <b id="count-n">0</b> por decidir</div><div class="feed-ver" id="feed-ver"></div></div>
+      <div class="bar-actions">
+        <button id="btn-filter" class="icon-btn" aria-label="Filtros"><span data-i="filter"></span><span id="filter-dot" class="dot" hidden></span></button>
+        <button id="btn-import" class="icon-btn accent" aria-label="Importar fotos"><span data-i="plus"></span></button>
+      </div>
+    </header>
+    <div id="reminder" class="reminder" hidden>
+      <span class="rem-text"></span>
+      <button class="icon-btn accent small" id="rem-export" aria-label="Exportar copia"><span data-i="download"></span></button>
+      <button class="icon-btn ghost small" id="rem-close" aria-label="Más tarde"><span data-i="x"></span></button>
+    </div>
+    <div id="feed-empty" class="empty" hidden></div>
+    <div id="feed" class="masonry"></div>
+  </section>
+
+  <!-- CARPETAS -->
+  <section id="scr-folders" class="screen" hidden>
+    <header class="bar">
+      <h1 class="title">Carpetas</h1>
+      <div class="bar-actions">
+        <button id="btn-new-folder" class="icon-btn accent" aria-label="Nueva carpeta"><span data-i="plus"></span></button>
+      </div>
+    </header>
+    <div id="folders-list" class="pad"></div>
+  </section>
+
+  <!-- UNA CARPETA -->
+  <section id="scr-folder" class="screen" hidden>
+    <header class="bar">
+      <button id="fd-back" class="icon-btn ghost" aria-label="Volver"><span data-i="back"></span></button>
+      <button id="fd-color" class="color-dot" aria-label="Color"></button>
+      <input id="fd-name" class="title-input" maxlength="40" list="sug-words" autocomplete="off" aria-label="Nombre de la carpeta">
+      <button id="fd-delete" class="icon-btn ghost" aria-label="Borrar carpeta"><span data-i="trash"></span></button>
+    </header>
+    <div class="pad folder-head">
+      <div class="seg" id="fd-state">
+        <button data-s="active">Activa</button>
+        <button data-s="someday">Algún día</button>
+      </div>
+      <label class="field-label" for="fd-next">Lo próximo que voy a hacer</label>
+      <input id="fd-next" class="inp" maxlength="120" list="sug-words" autocomplete="off" placeholder="Opcional">
+      <label class="field-label" for="fd-note">Nota de carpeta</label>
+      <textarea id="fd-note" class="inp note" placeholder="Tus ideas para este proyecto"></textarea>
+      <div class="muted small-text" id="fd-count"></div>
+    </div>
+    <div id="fd-empty" class="empty" hidden></div>
+    <div id="folder-grid" class="masonry"></div>
+  </section>
+
+  <!-- HECHOS -->
+  <section id="scr-done" class="screen" hidden>
+    <header class="bar">
+      <h1 class="title">Hechos</h1>
+      <div class="muted" id="done-count"></div>
+    </header>
+    <div id="done-empty" class="empty" hidden></div>
+    <div id="done-grid" class="masonry"></div>
+  </section>
+
+  <!-- AJUSTES -->
+  <section id="scr-settings" class="screen" hidden>
+    <header class="bar">
+      <h1 class="title">Ajustes</h1>
+      <div class="muted ver" id="set-version"></div>
+    </header>
+    <div class="pad settings">
+      <div class="card">
+        <h2 class="card-title">Copia de seguridad</h2>
+        <p class="muted" id="set-last-export"></p>
+        <div class="btn-row">
+          <button class="btn primary" id="set-export"><span data-i="download"></span> Exportar</button>
+          <button class="btn" id="set-import-backup"><span data-i="upload"></span> Importar</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Fotos</h2>
+        <div class="stats" id="set-stats"></div>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Espacio</h2>
+        <div class="stats" id="set-storage"></div>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Fotos borradas</h2>
+        <p class="muted" id="set-deleted"></p>
+        <button class="btn" id="set-forget"><span data-i="undo"></span> Olvidar</button>
+      </div>
+      <div class="card">
+        <button class="btn" id="set-tour"><span data-i="help"></span> Tutorial</button>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Cómo funciona</h2>
+        <p class="muted how">Todo se guarda solo en este iPhone, en una base de datos del navegador llamada IndexedDB. No hay servidor ni cuenta: nadie más ve tus fotos. Al importar se guarda el original y una miniatura pequeña para que el feed vaya fluido. Borrar en la app nunca toca tus archivos originales. La copia de seguridad (Exportar) guarda carpetas, notas, colores, estados y qué foto va en cada carpeta, pero no las fotos en sí.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav id="tabs">
+  <button data-tab="feed" aria-label="Feed"><span data-i="grid"></span></button>
+  <button data-tab="folders" aria-label="Carpetas"><span data-i="folder"></span></button>
+  <button data-tab="done" aria-label="Hechos"><span data-i="done"></span></button>
+  <button data-tab="settings" aria-label="Ajustes"><span data-i="sliders"></span></button>
+</nav>
+
+<input type="file" id="file-photos" accept="image/*" multiple hidden>
+<input type="file" id="file-backup" accept=".json,application/json" hidden>
+<datalist id="sug-words"></datalist>
+
+<!-- Visor a pantalla completa -->
+<div id="viewer" hidden>
+  <div id="v-stage"><img id="v-img" alt="" draggable="false"></div>
+  <div class="v-top">
+    <button id="v-close" class="icon-btn ghost light" aria-label="Cerrar"><span data-i="x"></span></button>
+    <span id="v-count"></span>
+    <button id="v-act" class="icon-btn ghost light" aria-label="Acciones"><span data-i="more"></span></button>
+  </div>
+</div>
+
+<!-- Hoja inferior (menús y diálogos) -->
+<div id="sheet" hidden>
+  <div class="sheet-backdrop"></div>
+  <div class="sheet-panel"></div>
+</div>
+
+<!-- Progreso de importación -->
+<div id="progress" hidden>
+  <div class="prog-card">
+    <div class="prog-title">Importando fotos</div>
+    <div class="prog-bar"><div id="prog-fill"></div></div>
+    <div class="prog-text" id="prog-text"></div>
+    <div class="muted prog-hint">Mantén la app abierta y la pantalla encendida.</div>
+    <button class="btn" id="prog-cancel">Parar</button>
+  </div>
+</div>
+
+<!-- Aviso con Deshacer -->
+<div id="toast" hidden></div>
+
+<!-- Tutorial -->
+<div id="tour" hidden>
+  <div class="tour-hole"></div>
+  <div class="tour-box">
+    <button class="icon-btn ghost small tour-x" id="tour-x" aria-label="Cerrar"><span data-i="x"></span></button>
+    <div class="tour-step muted" id="tour-step"></div>
+    <p class="tour-text" id="tour-text"></p>
+    <div class="tour-row">
+      <label class="tour-never"><input type="checkbox" id="tour-never"> No volver a mostrar</label>
+      <button class="btn primary" id="tour-next">Siguiente</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
