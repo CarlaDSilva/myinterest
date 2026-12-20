@@ -4,8 +4,8 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.1 · Musgo';
-const ACTIVE_LIMIT = 3;          // máximo de carpetas activas
+const VERSION = '1.2 · Pizarra';
+const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
 const THUMB_W = 420;             // ancho de las miniaturas (px)
@@ -34,6 +34,10 @@ const ICONS = {
   more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+  share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  minus: '<path d="M5 12h14"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'
 };
 
@@ -119,7 +123,9 @@ const S = {
   lastExport: 0, firstUse: 0, snoozeUntil: 0,
   view: 'feed', curFolder: null,
   scroll: {}, dirty: { feed: true, folder: true, done: true },
-  importing: false, reloadPending: false
+  importing: false, reloadPending: false,
+  size: 0,                 // + = fotos más grandes (menos columnas)
+  activeLimit: DEFAULT_LIMIT
 };
 
 const isPending = p => !p.folderId && !p.doneAt;
@@ -155,8 +161,7 @@ class Masonry {
     attachPress(el, id => openViewer(this.ctx, id), id => openActions(id));
   }
   colCount() {
-    const w = this.el.clientWidth || document.documentElement.clientWidth;
-    return w < 600 ? 2 : w < 900 ? 3 : w < 1250 ? 4 : 5;
+    return colsFor(this.el.clientWidth || document.documentElement.clientWidth);
   }
   clear() {
     this.io.disconnect();
@@ -201,7 +206,7 @@ class Masonry {
     const t = document.createElement('div');
     t.className = 'tile'; t.dataset.id = p.id;
     t.style.aspectRatio = `${p.w || 1} / ${p.h || 1}`;
-    t.innerHTML = '<img alt="" draggable="false">' + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
+    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
     this.paint(t, p);
     return t;
   }
@@ -209,6 +214,7 @@ class Masonry {
     const f = p.folderId ? S.folderById.get(p.folderId) : null;
     if (f && this.opt.border !== false) { t.classList.add('inf'); t.style.setProperty('--fc', f.color); }
     else { t.classList.remove('inf'); t.style.removeProperty('--fc'); }
+    t.classList.toggle('has-note', !!p.note);
     if (this.opt.caption) { const c = t.querySelector('.cap'); if (c) c.textContent = this.opt.caption(p); }
   }
   async loadThumbs(ids) {
@@ -267,6 +273,9 @@ function attachPress(el, onTap, onLong) {
   el.addEventListener('contextmenu', e => e.preventDefault());
 }
 
+function baseCols(w) { return w < 600 ? 2 : w < 900 ? 3 : w < 1250 ? 4 : 5; }
+function colsFor(w) { return clamp(baseCols(w) - S.size, 1, 8); }
+
 let MF, MD, MH;
 const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'done' ? MH : null;
 
@@ -323,7 +332,7 @@ function renderFolders() {
   const act = S.folders.filter(f => f.state === 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
   const some = S.folders.filter(f => f.state !== 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
   el.innerHTML =
-    `<h2 class="sec">Activas <span class="muted">${act.length}/${ACTIVE_LIMIT}</span></h2>` +
+    `<h2 class="sec">Activas <span class="muted">${act.length}/${S.activeLimit}</span></h2>` +
     (act.length ? `<div class="fgrid">${act.map(card).join('')}</div>` : `<p class="muted">Ninguna carpeta activa.</p>`) +
     `<h2 class="sec">Algún día <span class="muted">${some.length}</span></h2>` +
     (some.length ? `<div class="fgrid">${some.map(card).join('')}</div>` : `<p class="muted">Ninguna.</p>`);
@@ -376,7 +385,28 @@ function updateDoneCount() {
   if (!n) em.innerHTML = `<div class="big-ic">${icon('done')}</div>Aquí verás lo que completes, con su fecha.<br>Mantén pulsada una foto y toca Hecho.`;
 }
 
+function renderSizeLimit() {
+  const n = colsFor(document.documentElement.clientWidth);
+  $('#size-val').textContent = n === 1 ? '1 columna' : `${n} columnas`;
+  $('#lim-input').value = S.activeLimit;
+}
+async function changeLimit(n) {
+  n = clamp(isNaN(n) ? S.activeLimit : n, 1, 20);
+  let act = activeFolders();
+  while (act.length > n) {
+    const choice = await ask('Demasiadas carpetas activas',
+      `Tienes ${act.length} activas y el nuevo máximo es ${n}. Pasa una a Algún día:`,
+      [...act.map(a => ({ label: `Pasar «${a.name}» a Algún día`, v: a.id })), { label: 'Cancelar', v: null }]);
+    if (!choice) { renderSizeLimit(); return; }
+    const f = S.folderById.get(choice); f.state = 'someday'; await putFolders([f]);
+    act = activeFolders();
+  }
+  S.activeLimit = n; await metaSet('activeLimit', n);
+  renderSizeLimit();
+  toast(n === 1 ? 'Máximo: 1 carpeta activa' : `Máximo: ${n} carpetas activas`);
+}
 async function renderSettings() {
+  renderSizeLimit();
   $('#set-version').textContent = VERSION;
   const total = S.photos.length, pend = pendingCount();
   const inF = S.photos.filter(p => p.folderId && !p.doneAt).length;
@@ -639,8 +669,8 @@ function refreshSuggestions() {
 async function setActive(f) {
   if (f.state === 'active') return true;
   const act = activeFolders().filter(x => x.id !== f.id);
-  if (act.length >= ACTIVE_LIMIT) {
-    const choice = await ask('Ya tienes 3 carpetas activas',
+  if (act.length >= S.activeLimit) {
+    const choice = await ask(S.activeLimit === 1 ? 'Ya tienes 1 carpeta activa' : `Ya tienes ${S.activeLimit} carpetas activas`,
       `Para activar «${esc(f.name)}», pasa otra a Algún día:`,
       [...act.map(a => ({ label: `Pasar «${a.name}» a Algún día`, v: a.id })), { label: 'Cancelar', v: null }]);
     if (!choice) return false;
@@ -671,7 +701,7 @@ function newFolderDialog() {
     const finish = v => { if (!done) { done = true; res(v); } };
     const used = new Set(S.folders.map(f => f.color));
     let color = (COLORS.find(c => !used.has(c.c)) || COLORS[S.folders.length % COLORS.length]).c;
-    let state = activeFolders().length < ACTIVE_LIMIT ? 'active' : 'someday';
+    let state = activeFolders().length < S.activeLimit ? 'active' : 'someday';
     refreshSuggestions();
     const { panel, close } = openSheet(
       `<h3 class="sh-title">Nueva carpeta</h3>
@@ -824,6 +854,7 @@ function takeRestore(p) {
   if (!e) return false;
   p.folderId = e.folder && S.folderById.has(e.folder) ? e.folder : null;
   p.doneAt = e.doneAt || null;
+  if (e.note) p.note = e.note;
   delete pr[k];
   return true;
 }
@@ -876,7 +907,7 @@ async function importFiles(fileList) {
     try {
       const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' });
       const { thumb, w, h } = await makeThumb(blob);
-      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: blob.type, w, h, folderId: null, doneAt: null, addedAt: base + i };
+      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: blob.type, w, h, folderId: null, doneAt: null, note: '', addedAt: base + i };
       if (takeRestore(p)) restored++;
       const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
       t.objectStore('photos').put(p);
@@ -924,15 +955,15 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 async function exportBackup() {
-  const photos = S.photos.filter(p => p.folderId || p.doneAt).map(p => ({ name: p.name, size: p.size, folder: p.folderId || null, doneAt: p.doneAt || null }));
+  const photos = S.photos.filter(p => p.folderId || p.doneAt || p.note).map(p => ({ name: p.name, size: p.size, folder: p.folderId || null, doneAt: p.doneAt || null, note: p.note || '' }));
   for (const [k, e] of Object.entries(S.pendingRestore || {})) {
     const cut = k.lastIndexOf('|');
-    photos.push({ name: k.slice(0, cut), size: +k.slice(cut + 1), folder: e.folder || null, doneAt: e.doneAt || null });
+    photos.push({ name: k.slice(0, cut), size: +k.slice(cut + 1), folder: e.folder || null, doneAt: e.doneAt || null, note: e.note || '' });
   }
   const data = {
     app: 'MyInterest', format: 1, version: VERSION, exportedAt: new Date().toISOString(),
     folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt })),
-    photos, deleted: [...S.deletedKeys]
+    photos, deleted: [...S.deletedKeys], settings: { activeLimit: S.activeLimit }
   };
   const name = `myinterest-copia-${todayStr()}.json`;
   const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
@@ -965,6 +996,7 @@ async function importBackup(file) {
     [{ label: 'Importar copia', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
   if (!go) return;
 
+  if (data.settings && data.settings.activeLimit) { S.activeLimit = clamp(parseInt(data.settings.activeLimit, 10) || DEFAULT_LIMIT, 1, 20); await metaSet('activeLimit', S.activeLimit); }
   // Carpetas
   const idMap = new Map(); const touched = [];
   for (const bf of data.folders) {
@@ -979,7 +1011,7 @@ async function importBackup(file) {
   }
   let demoted = 0;
   const act = activeFolders();
-  if (act.length > ACTIVE_LIMIT) act.slice(ACTIVE_LIMIT).forEach(f => { f.state = 'someday'; demoted++; });
+  if (act.length > S.activeLimit) act.slice(S.activeLimit).forEach(f => { f.state = 'someday'; demoted++; });
   indexFolders();
   await putFolders(S.folders);
 
@@ -987,7 +1019,7 @@ async function importBackup(file) {
   const byKey = new Map(), byName = new Map();
   for (const x of data.photos || []) {
     if (!x || !x.name) continue;
-    const e = { folder: x.folder ? (idMap.get(x.folder) || null) : null, doneAt: x.doneAt || null };
+    const e = { folder: x.folder ? (idMap.get(x.folder) || null) : null, doneAt: x.doneAt || null, note: x.note || '' };
     byKey.set(x.name + '|' + x.size, e);
     byName.set(x.name, byName.has(x.name) ? 'dup' : e);
   }
@@ -995,7 +1027,7 @@ async function importBackup(file) {
   for (const p of S.photos) {
     let e = byKey.get(p.key);
     if (!e) { const n = byName.get(p.name); if (n && n !== 'dup') e = n; }
-    if (e) { p.folderId = e.folder; p.doneAt = e.doneAt; changed.push(p); matchedNames.add(p.name); }
+    if (e) { p.folderId = e.folder; p.doneAt = e.doneAt; if (e.note) p.note = e.note; changed.push(p); matchedNames.add(p.name); }
   }
   await putPhotos(changed);
   const rest = { ...(S.pendingRestore || {}) };
@@ -1021,7 +1053,7 @@ async function importBackup(file) {
   await ask('Copia importada',
     `Carpetas: ${data.folders.length}<br>Fotos colocadas ya: ${changed.length.toLocaleString('es-ES')}` +
     (pend ? `<br>Pendientes de colocar: ${pend.toLocaleString('es-ES')}. Se colocarán solas cuando importes esas fotos.` : '') +
-    (demoted ? `<br>${plural(demoted, 'carpeta pasó', 'carpetas pasaron')} a Algún día por el máximo de 3 activas.` : ''),
+    (demoted ? `<br>${plural(demoted, 'carpeta pasó', 'carpetas pasaron')} a Algún día por el máximo de ${S.activeLimit} activas.` : ''),
     [{ label: 'Vale', kind: 'primary' }]);
 }
 
@@ -1072,6 +1104,7 @@ async function vLoad() {
   const token = ++V.token;
   vReset();
   $('#v-count').textContent = `${(V.i + 1).toLocaleString('es-ES')} / ${V.list.length.toLocaleString('es-ES')}`;
+  vShowNote();
   const img = vImg();
   const th = await getThumb(id);
   if (token !== V.token) return;
@@ -1108,6 +1141,56 @@ function viewerAfterChange(ids, deleted) {
   if (!V.list.length) { closeViewer(); return; }
   if (V.list[V.i] !== cur || !V.list.includes(cur)) { V.i = clamp(V.i, 0, V.list.length - 1); vLoad(); }
   else $('#v-count').textContent = `${V.i + 1} / ${V.list.length}`;
+}
+function vShowNote() {
+  const p = S.byId.get(V.list[V.i]); const el = $('#v-note');
+  const txt = p && p.note ? p.note.trim() : '';
+  el.hidden = !txt; el.textContent = txt;
+}
+
+/* Guardar en carpeta (como en Pinterest) */
+function openSaveSheet(id) {
+  const p = S.byId.get(id); if (!p) return;
+  const html = `<h3 class="sh-title">Guardar en</h3><div class="folder-list">` +
+    sortedFolders().map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('') +
+    `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button></div>`;
+  const { panel, close } = openSheet(html);
+  panel.onclick = async e => {
+    const b = e.target.closest('[data-f]'); if (!b) return;
+    const f = b.dataset.f; close();
+    if (f === '__new') { const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id); }
+    else if (f !== p.folderId) await doMove(id, f);
+  };
+}
+
+/* Nota de una foto concreta */
+function openNoteSheet(id) {
+  const p = S.byId.get(id); if (!p) return;
+  const { panel } = openSheet(`<h3 class="sh-title">Nota de esta foto</h3>
+    <textarea class="inp note" id="pn-text" placeholder="Qué te gusta, qué quieres copiar, materiales…">${esc(p.note || '')}</textarea>
+    <p class="muted small-text">Se guarda sola mientras escribes.</p>`);
+  const ta = $('#pn-text', panel);
+  autoGrow(ta);
+  setTimeout(() => ta.focus(), 300);
+  ta.addEventListener('input', () => {
+    autoGrow(ta);
+    const val = ta.value;
+    debounceSave('pnote', async () => {
+      p.note = val; await putPhotos([p]);
+      afterChange([id]); vShowNote();
+    });
+  });
+}
+
+/* Guardar la imagen en el iPhone (Fotos o Archivos) */
+async function shareOriginal(id) {
+  const p = S.byId.get(id); if (!p) return;
+  const o = await getOriginal(id); if (!o) return;
+  try {
+    const file = new File([o], p.name, { type: o.type || p.type || 'image/jpeg' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  downloadBlob(o, p.name);
 }
 
 function setupViewerGestures() {
@@ -1208,7 +1291,7 @@ const TOUR = [
   { sel: '#btn-import', t: 'Importa fotos desde Archivos. Puedes elegir muchas a la vez; las repetidas se ignoran solas.' },
   { sel: '#btn-filter', t: 'Elige qué se ve en el feed: solo Por decidir, alguna carpeta o todo. Las fotos con carpeta llevan un borde de su color.' },
   { sel: '#feed', t: 'Toca una foto para verla en grande. Mantenla pulsada medio segundo para borrarla, moverla a una carpeta o marcarla como Hecho.' },
-  { sel: '[data-tab="folders"]', t: 'Tus carpetas, con su nota y lo próximo que vas a hacer. Máximo 3 activas; el resto, Algún día.' },
+  { sel: '[data-tab="folders"]', t: () => `Tus carpetas, con su nota y lo próximo que vas a hacer. Máximo ${S.activeLimit} activas (lo cambias en Ajustes); el resto, Algún día.` },
   { sel: '[data-tab="done"]', t: 'Todo lo que has completado, con su fecha.' },
   { sel: '[data-tab="settings"]', t: 'Exportar e importar tu copia, el espacio que ocupa la app y este tutorial.' }
 ];
@@ -1228,7 +1311,7 @@ async function startTour(force = false) {
     const top = Math.max(r.top - 6, 6), bottom = Math.min(r.bottom + 6, innerHeight - 6);
     Object.assign(hole.style, { left: Math.max(r.left - 6, 4) + 'px', top: top + 'px', width: Math.min(r.width + 12, innerWidth - 8) + 'px', height: Math.max(0, bottom - top) + 'px' });
     $('#tour-step').textContent = `${i + 1} de ${steps.length}`;
-    $('#tour-text').textContent = s.t;
+    $('#tour-text').textContent = typeof s.t === 'function' ? s.t() : s.t;
     $('#tour-next').textContent = i === steps.length - 1 ? 'Entendido' : 'Siguiente';
     if (bottom < innerHeight * 0.55) { box.style.top = (bottom + 14) + 'px'; box.style.bottom = 'auto'; }
     else if (top > innerHeight * 0.45) { box.style.top = 'auto'; box.style.bottom = (innerHeight - top + 14) + 'px'; }
@@ -1309,6 +1392,25 @@ function bindUI() {
   // Visor
   $('#v-close').onclick = closeViewer;
   $('#v-act').onclick = () => { const id = V.list[V.i]; if (id) openActions(id); };
+  $('#v-save').onclick = () => { const id = V.list[V.i]; if (id) openSaveSheet(id); };
+  $('#v-noteb').onclick = () => { const id = V.list[V.i]; if (id) openNoteSheet(id); };
+  $('#v-note').onclick = () => { const id = V.list[V.i]; if (id) openNoteSheet(id); };
+  $('#v-share').onclick = () => { const id = V.list[V.i]; if (id) shareOriginal(id); };
+
+  // Ajustes: tamaño de las fotos
+  const sizeStep = async d => {
+    const w = document.documentElement.clientWidth;
+    const next = S.size + d;
+    if (colsFor(w) === clamp(baseCols(w) - next, 1, 8)) return;   // ya en el límite
+    S.size = next; markAllDirty(); renderSizeLimit();
+    await metaSet('size', S.size);
+  };
+  $('#size-plus').onclick = () => sizeStep(1);
+  $('#size-minus').onclick = () => sizeStep(-1);
+  // Ajustes: carpetas activas permitidas
+  $('#lim-minus').onclick = () => changeLimit(S.activeLimit - 1);
+  $('#lim-plus').onclick = () => changeLimit(S.activeLimit + 1);
+  $('#lim-input').addEventListener('change', () => changeLimit(parseInt($('#lim-input').value, 10)));
   setupViewerGestures();
 
   // iOS: que no amplíe toda la página con dos dedos
@@ -1365,6 +1467,8 @@ async function init() {
   S.pendingRestore = await metaGet('pendingRestore', {}) || {};
   S.lastExport = await metaGet('lastExport', 0);
   S.snoozeUntil = await metaGet('snoozeUntil', 0);
+  S.size = await metaGet('size', 0);
+  S.activeLimit = await metaGet('activeLimit', DEFAULT_LIMIT);
   S.firstUse = await metaGet('firstUse', 0);
   if (!S.firstUse) { S.firstUse = Date.now(); await metaSet('firstUse', S.firstUse); }
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
 <title>MyInterest</title>
-<meta name="theme-color" content="#0f130f">
+<meta name="theme-color" content="#111418">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MyInterest">
@@ -112,6 +112,22 @@
         </div>
       </div>
       <div class="card">
+        <h2 class="card-title">Tamaño de las fotos</h2>
+        <div class="stepper">
+          <button class="icon-btn" id="size-minus" aria-label="Fotos más pequeñas"><span data-i="minus"></span></button>
+          <b id="size-val"></b>
+          <button class="icon-btn" id="size-plus" aria-label="Fotos más grandes"><span data-i="plus"></span></button>
+        </div>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Carpetas activas permitidas</h2>
+        <div class="stepper">
+          <button class="icon-btn" id="lim-minus" aria-label="Una menos"><span data-i="minus"></span></button>
+          <input id="lim-input" class="inp num" type="number" inputmode="numeric" min="1" max="20" aria-label="Número de carpetas activas">
+          <button class="icon-btn" id="lim-plus" aria-label="Una más"><span data-i="plus"></span></button>
+        </div>
+      </div>
+      <div class="card">
         <h2 class="card-title">Fotos</h2>
         <div class="stats" id="set-stats"></div>
       </div>
@@ -153,6 +169,12 @@
     <button id="v-close" class="icon-btn ghost light" aria-label="Cerrar"><span data-i="x"></span></button>
     <span id="v-count"></span>
     <button id="v-act" class="icon-btn ghost light" aria-label="Acciones"><span data-i="more"></span></button>
+  </div>
+  <div id="v-note" class="v-note" hidden></div>
+  <div class="v-bottom">
+    <button id="v-noteb" class="icon-btn light" aria-label="Nota de esta foto"><span data-i="pencil"></span></button>
+    <button id="v-save" class="icon-btn accent big" aria-label="Guardar en carpeta"><span data-i="bookmark"></span></button>
+    <button id="v-share" class="icon-btn light" aria-label="Guardar en el iPhone"><span data-i="share"></span></button>
   </div>
 </div>
 
