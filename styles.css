@@ -1,20 +1,22 @@
-/* MyInterest — paleta "Lavanda" (modo oscuro siempre) */
+/* MyInterest — paleta "Helado de frutos rojos" (modo oscuro siempre) */
 :root {
-  --bg: #121116;
-  --bar-bg: rgba(18, 17, 22, .88);
-  --surface: #1b1a21;
-  --surface2: #27252f;
-  --text: #efedf3;
-  --muted: #a29fae;
-  --line: #322f3b;
-  --accent: #b3a3e6;
-  --accent-ink: #17131f;
-  --danger: #d58aa0;
+  --bg: #151014;
+  --bar-bg: rgba(21, 16, 20, .88);
+  --surface: #20181f;
+  --surface2: #2d222b;
+  --text: #f6ecef;
+  --muted: #b4a1aa;
+  --line: #3b2d37;
+  --accent: #e88fae;
+  --accent-ink: #26101b;
+  --danger: #f0ad7a;
   --shadow: 0 8px 30px rgba(0, 0, 0, .55);
   --gap: 8px;
   --pad: 12px;
   --radius: 14px;
   --tabs-h: 64px;
+  --kb: 0px;
+  --vvh: 100vh;
   color-scheme: dark;
 }
 @media (min-width: 700px) {
@@ -387,3 +389,8 @@ main {
 .search-box { position: relative; margin-bottom: 12px; }
 .search-box .ic { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 22px; color: var(--muted); pointer-events: none; }
 .search-box .inp { padding-left: 46px; }
+
+/* Hoja por encima del teclado */
+.sheet-panel { bottom: var(--kb); transition: transform .22s ease, bottom .15s ease; }
+body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 24px; padding-bottom: 12px; }
+.frow.home { background: transparent; border: 2px dashed var(--line); }

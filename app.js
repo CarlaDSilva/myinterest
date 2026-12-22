@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.3 · Lavanda';
+const VERSION = '1.4 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -563,6 +563,20 @@ function openSheet(html, { onClose } = {}) {
   sh.querySelector('.sheet-backdrop').onclick = () => { if (!justLongPressed()) close(); };
   return { panel, close };
 }
+/* Teclado de iOS: subir la hoja por encima y limitar su altura a la zona visible */
+function fitSheetToKeyboard() {
+  const vv = window.visualViewport; if (!vv) return;
+  const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  const root = document.documentElement.style;
+  root.setProperty('--kb', kb + 'px');
+  root.setProperty('--vvh', vv.height + 'px');
+  document.body.classList.toggle('kb-open', kb > 80);
+}
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fitSheetToKeyboard);
+  visualViewport.addEventListener('scroll', fitSheetToKeyboard);
+}
+
 /* Evita que el dedo que abrió el menú pulse un botón sin querer */
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('#sheet') && justLongPressed()) { e.stopPropagation(); e.preventDefault(); }
@@ -660,11 +674,14 @@ async function deletePhotos(ids) {
 }
 async function doDelete(id) {
   const p = S.byId.get(id); if (!p) return;
-  const [thumb, orig] = await Promise.all([getThumb(id), getOriginal(id)]);
+  const copy = async b => b ? new Blob([await b.arrayBuffer()], { type: b.type }) : null;
+  let thumb, orig;
+  try { [thumb, orig] = await Promise.all([getThumb(id).then(copy), getOriginal(id).then(copy)]); }
+  catch (e) { thumb = orig = null; }
   await deletePhotos([id]);
   afterChange([id], { deleted: true });
   S.byId.delete(id);
-  toast('Borrada de la app', async () => {
+  toast('Borrada de la app', (!thumb || !orig) ? null : async () => {
     const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
     t.objectStore('photos').put(p);
     if (thumb) t.objectStore('thumbs').put(thumb, id);
@@ -1186,7 +1203,9 @@ function openSaveSheet(id) {
   const draw = () => {
     const raw = q.value.trim(), nq = normTxt(raw);
     const fs = sortedFolders().filter(f => !nq || normTxt(f.name).includes(nq));
-    let h = fs.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
+    let h = (p.folderId && (!nq || normTxt('por decidir inicio home').includes(nq)))
+      ? `<button class="frow home" data-f="__home">${icon('grid')}<span class="fname">Por decidir (inicio)</span></button>` : '';
+    h += fs.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
     if (raw && !S.folders.some(f => normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
     if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
     if (raw && !fs.length && !h) h = '<p class="muted">Sin resultados.</p>';
@@ -1194,10 +1213,13 @@ function openSaveSheet(id) {
   };
   draw();
   q.addEventListener('input', draw);
+  q.addEventListener('keyup', draw);          // algunos teclados de iOS no lanzan "input" al predecir
+  q.addEventListener('focus', () => setTimeout(fitSheetToKeyboard, 350));
   panel.onclick = async e => {
     const b = e.target.closest('[data-f]'); if (!b) return;
     const f = b.dataset.f;
-    if (f === '__create') {
+    if (f === '__home') { close(); await doUnfolder(id); }
+    else if (f === '__create') {
       const name = q.value.trim().slice(0, 40); close();
       const nf = await createFolder(name, nextColor(), false);
       await doMove(id, nf.id);
