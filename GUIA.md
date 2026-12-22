@@ -1,11 +1,11 @@
-# MyInterest 1.2 · Pizarra — Guía
+# MyInterest 1.3 · Lavanda — Guía
 
 ## 1. Los archivos
 
 | Archivo | Para qué sirve |
 |---|---|
 | `index.html` | La estructura de la app: pantallas, botones, menús. Es lo que abre Safari. |
-| `styles.css` | El aspecto: colores (paleta Pizarra), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
+| `styles.css` | El aspecto: colores (paleta Lavanda), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
 | `app.js` | Todo lo que hace la app: importar, miniaturas, feed, pulsación larga, carpetas, filtros, Hechos, copia de seguridad, visor con zoom, tutorial. |
 | `sw.js` | El *service worker* (*trabajador de servicio*): un script que guarda los archivos de la app en el iPhone para que abra sin conexión y se actualice sola cuando subes una versión nueva. |
 | `manifest.webmanifest` | El *manifest* (*manifiesto*): nombre, icono y colores que usa iOS al instalarla en la pantalla de inicio. |
@@ -58,14 +58,14 @@ Marca cada punto:
 
 1. Importa 20 fotos desde *Elegir archivos*. Debe decir "Importadas: 20" y el contador "Quedan 20 por decidir".
 2. Importa otra vez 5 de esas 20. Debe decir "Repetidas ignoradas: 5".
-3. Mantén pulsada una foto medio segundo: la foto da un pequeño salto y se abre el menú. **No** debe salir el menú de iOS (Copiar, Compartir…).
-4. *Nueva carpeta* → crea "Prueba". El contador baja a 19. Toca el botón de deshacer (flecha curva): vuelve a 20.
+3. Mantén pulsada una foto medio segundo: la foto da un pequeño salto y se abre el menú con 4 opciones como máximo (Hecho, Guardar, Sacar de la carpeta, Borrar). **No** debe salir el menú de iOS (Copiar, Compartir…).
+4. Guardar (chincheta) → escribe "Prueba" en el buscador → *Crear «Prueba»*. El contador baja a 19. Toca el botón de deshacer (flecha curva): vuelve a 20.
 5. Mueve una foto a "Prueba", marca otra como *Hecho* y borra otra. Contador: 17.
 6. Filtros → *Seleccionar todo*: la foto de "Prueba" aparece con borde de su color. *Deseleccionar todo* → el feed se vacía. Toca *Solo* en "Por decidir" para volver.
 7. Crea 3 carpetas más y ponlas en *Activa*: en la cuarta, la app te obliga a pasar otra a *Algún día* (el máximo, 3 por defecto, se cambia en Ajustes).
 8. Abre una carpeta, escribe una nota y "Lo próximo". Sal de la app, ciérrala del todo y vuelve: debe seguir escrito.
 9. Pestaña Hechos: aparece la foto con su fecha.
-10. Toca una foto: se abre grande. Abajo tienes nota (lápiz), guardar en carpeta (marcador) y guardar en el iPhone (compartir). Pellizca para hacer zoom, toca dos veces para ampliar, desliza a los lados para pasar y hacia abajo para cerrar.
+10. Toca una foto: se abre grande. Abajo tienes nota (lápiz), guardar en carpeta (chincheta) y guardar en el iPhone (compartir). Pellizca para hacer zoom, toca dos veces para ampliar, desliza a los lados para pasar y hacia abajo para cerrar.
 11. Ajustes → *Exportar* → *Guardar en Archivos*.
 12. Activa el modo avión y abre la app: debe funcionar igual.
 13. Prueba de restauración (opcional): borra la app de la pantalla de inicio, vuelve a instalarla, toca **primero** *Importar copia* y **después** importa las 20 fotos. Cada foto debe volver a su carpeta, y la borrada no debe entrar.

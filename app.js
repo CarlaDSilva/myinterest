@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.2 · Pizarra';
+const VERSION = '1.3 · Lavanda';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -36,7 +36,9 @@ const ICONS = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
   share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
-  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  pin: '<path d="M9 3h6l-1 6 3.5 3.5h-11L10 9z"/><path d="M12 12.5V21"/>',
+  folderOut: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 16v-6M9 12.5l3-3 3 3"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
   minus: '<path d="M5 12h14"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'
 };
@@ -155,7 +157,6 @@ class Masonry {
     this.items = []; this.idx = 0; this.n = 0;
     this.urls = new Map(); this.tiles = new Map();
     this.heights = []; this.cols = []; this.busy = false;
-    this.row = document.createElement('div'); this.row.className = 'mrow';
     this.sentinel = document.createElement('div'); this.sentinel.className = 'sentinel';
     this.io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) this.more(); }, { rootMargin: '1500px 0px' });
     attachPress(el, id => openViewer(this.ctx, id), id => openActions(id));
@@ -163,20 +164,28 @@ class Masonry {
   colCount() {
     return colsFor(this.el.clientWidth || document.documentElement.clientWidth);
   }
+  layoutNow() { return layoutFor(this.el.clientWidth || document.documentElement.clientWidth); }
+  newRow() {
+    const row = document.createElement('div'); row.className = 'mrow';
+    this.cols = []; this.heights = new Array(this.n).fill(0); this.segCount = 0;
+    for (let i = 0; i < this.n; i++) { const c = document.createElement('div'); c.className = 'mcol'; row.appendChild(c); this.cols.push(c); }
+    this.el.insertBefore(row, this.sentinel);
+  }
   clear() {
     this.io.disconnect();
     this.urls.forEach(u => URL.revokeObjectURL(u));
     this.urls.clear(); this.tiles.clear();
-    this.row.innerHTML = ''; this.el.innerHTML = '';
+    this.el.innerHTML = '';
     this.idx = 0;
   }
   set(items, minCount = 0) {
     this.clear();
     this.items = items.slice();
+    this.layout = this.layoutNow();
+    this.mix = this.layout === 'mix';
     this.n = this.colCount();
-    this.cols = []; this.heights = new Array(this.n).fill(0);
-    for (let i = 0; i < this.n; i++) { const c = document.createElement('div'); c.className = 'mcol'; this.row.appendChild(c); this.cols.push(c); }
-    this.el.appendChild(this.row); this.el.appendChild(this.sentinel);
+    this.el.appendChild(this.sentinel);
+    this.newRow();
     this.add(Math.max(CHUNK, minCount));
     this.io.observe(this.sentinel);
   }
@@ -187,9 +196,16 @@ class Masonry {
     for (const id of slice) {
       const p = S.byId.get(id); if (!p) continue;
       const t = this.makeTile(p);
-      let k = 0; for (let i = 1; i < this.n; i++) if (this.heights[i] < this.heights[k]) k = i;
-      this.cols[k].appendChild(t);
-      this.heights[k] += (p.h && p.w ? p.h / p.w : 1) + 0.05;
+      if (this.mix && this.segCount >= 4) {
+        t.classList.add('full');
+        this.el.insertBefore(t, this.sentinel);
+        this.newRow();
+      } else {
+        let k = 0; for (let i = 1; i < this.n; i++) if (this.heights[i] < this.heights[k]) k = i;
+        this.cols[k].appendChild(t);
+        this.heights[k] += (p.h && p.w ? p.h / p.w : 1) + 0.05;
+        this.segCount++;
+      }
       this.tiles.set(id, t); need.push(id);
     }
     this.loadThumbs(need);
@@ -258,6 +274,7 @@ function attachPress(el, onTap, onLong) {
       fired = true; timer = null;
       t.classList.remove('holding'); t.classList.remove('pressed'); void t.offsetWidth; t.classList.add('pressed');
       setTimeout(() => t.classList.remove('pressed'), 400);
+      lastLongPress = Date.now();
       onLong(t.dataset.id);
     }, LONG_PRESS_MS);
   });
@@ -265,6 +282,7 @@ function attachPress(el, onTap, onLong) {
     if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) { reset(); target = null; }
   });
   el.addEventListener('pointerup', () => {
+    if (fired) lastLongPress = Date.now();   // el aviso cuenta desde que se suelta el dedo
     const t = target, wasTimer = !!timer;
     reset(); target = null;
     if (t && wasTimer && !fired) onTap(t.dataset.id);
@@ -274,7 +292,14 @@ function attachPress(el, onTap, onLong) {
 }
 
 function baseCols(w) { return w < 600 ? 2 : w < 900 ? 3 : w < 1250 ? 4 : 5; }
-function colsFor(w) { return clamp(baseCols(w) - S.size, 1, 8); }
+/* Tamaños de menor a mayor. 'mix' = bloques de 4 fotos en 2 columnas + 1 foto a todo el ancho */
+const SIZE_SEQ = [8, 7, 6, 5, 4, 3, 2, 'mix', 1];
+function layoutFor(w, size = S.size) {
+  const i0 = SIZE_SEQ.indexOf(baseCols(w));
+  return SIZE_SEQ[clamp(i0 + size, 0, SIZE_SEQ.length - 1)];
+}
+function colsFor(w) { const l = layoutFor(w); return l === 'mix' ? 2 : l; }
+function layoutLabel(l) { return l === 'mix' ? '2 columnas + 1 grande' : l === 1 ? '1 columna' : `${l} columnas`; }
 
 let MF, MD, MH;
 const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'done' ? MH : null;
@@ -386,8 +411,7 @@ function updateDoneCount() {
 }
 
 function renderSizeLimit() {
-  const n = colsFor(document.documentElement.clientWidth);
-  $('#size-val').textContent = n === 1 ? '1 columna' : `${n} columnas`;
+  $('#size-val').textContent = layoutLabel(layoutFor(document.documentElement.clientWidth));
   $('#lim-input').value = S.activeLimit;
 }
 async function changeLimit(n) {
@@ -514,7 +538,9 @@ function toast(msg, undo) {
 /* =========================================================
    HOJA INFERIOR Y DIÁLOGOS
    ========================================================= */
-let sheetToken = 0, sheetOpenedAt = 0, sheetOnClose = null;
+let sheetToken = 0, sheetOpenedAt = 0, sheetOnClose = null, lastLongPress = 0;
+/* Solo justo después de una pulsación larga: el dedo que abre el menú no debe pulsar nada al soltarse */
+const justLongPressed = () => Date.now() - lastLongPress < 400;
 function openSheet(html, { onClose } = {}) {
   const sh = $('#sheet'), panel = sh.querySelector('.sheet-panel');
   if (!sh.hidden && sheetOnClose) { const f = sheetOnClose; sheetOnClose = null; f(); }
@@ -534,12 +560,12 @@ function openSheet(html, { onClose } = {}) {
     setTimeout(() => { if (!sh.classList.contains('open')) { sh.hidden = true; } }, 230);
     if (cb) cb();
   };
-  sh.querySelector('.sheet-backdrop').onclick = () => { if (Date.now() - sheetOpenedAt > 450) close(); };
+  sh.querySelector('.sheet-backdrop').onclick = () => { if (!justLongPressed()) close(); };
   return { panel, close };
 }
 /* Evita que el dedo que abrió el menú pulse un botón sin querer */
 document.addEventListener('click', e => {
-  if (e.target.closest && e.target.closest('#sheet') && Date.now() - sheetOpenedAt < 450) { e.stopPropagation(); e.preventDefault(); }
+  if (e.target.closest && e.target.closest('#sheet') && justLongPressed()) { e.stopPropagation(); e.preventDefault(); }
 }, true);
 
 function ask(title, text, buttons) {
@@ -565,31 +591,28 @@ function openActions(id) {
   const cf = p.folderId ? S.folderById.get(p.folderId) : null;
   const info = (cf ? `<span class="chipc"><span class="sw" style="--fc:${cf.color}"></span>${esc(cf.name)}</span>` : 'Por decidir') +
     (p.doneAt ? ` · Hecho el ${fmtDate(p.doneAt)}` : '');
-  const folders = sortedFolders();
+  const btns = [
+    p.doneAt ? ['undone', 'undo', 'Devolver al feed'] : ['done', 'check', 'Hecho'],
+    ['save', 'pin', 'Guardar en carpeta'],
+    ...(p.folderId ? [['unfolder', 'folderOut', 'Sacar de la carpeta']] : []),
+    ['delete', 'trash', 'Borrar']
+  ];
   const html =
     `<div class="act-head"><img class="act-thumb" id="act-thumb" alt=""><div class="act-info">${info}</div></div>` +
-    `<div class="act-grid">` +
-    (p.doneAt
-      ? `<button class="act-btn" data-a="undone" aria-label="Devolver al feed">${icon('undo')}</button>`
-      : `<button class="act-btn" data-a="done" aria-label="Hecho">${icon('check')}</button>`) +
-    `<button class="act-btn danger" data-a="delete" aria-label="Borrar">${icon('trash')}</button></div>` +
-    `<p class="sh-sub">Mover a carpeta</p><div class="folder-list">` +
-    folders.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('') +
-    `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>` +
-    (p.folderId ? `<button class="frow" data-f="__none">${icon('undo')}<span class="fname">Quitar de la carpeta</span></button>` : '') +
+    `<div class="act-grid" style="--n:${btns.length}">` +
+    btns.map(([a, i, l]) => `<button class="act-btn ${a === 'delete' ? 'danger' : a === 'save' ? 'save' : ''}" data-a="${a}" aria-label="${l}">${icon(i)}</button>`).join('') +
     `</div>`;
   let thumbUrl = null;
   const { panel, close } = openSheet(html, { onClose: () => { if (thumbUrl) URL.revokeObjectURL(thumbUrl); } });
   getThumb(id).then(b => { if (b) { thumbUrl = URL.createObjectURL(b); const im = $('#act-thumb', panel); if (im) im.src = thumbUrl; } });
   panel.onclick = async e => {
-    const b = e.target.closest('button'); if (!b) return;
-    const a = b.dataset.a, f = b.dataset.f;
-    if (a === 'done') { close(); await doDone(id); }
-    else if (a === 'undone') { close(); await doUndone(id); }
-    else if (a === 'delete') { close(); await doDelete(id); }
-    else if (f === '__new') { close(); const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id); }
-    else if (f === '__none') { close(); await doUnfolder(id); }
-    else if (f) { close(); if (f !== p.folderId) await doMove(id, f); }
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const a = b.dataset.a; close();
+    if (a === 'done') await doDone(id);
+    else if (a === 'undone') await doUndone(id);
+    else if (a === 'delete') await doDelete(id);
+    else if (a === 'unfolder') await doUnfolder(id);
+    else if (a === 'save') openSaveSheet(id);
   };
 }
 
@@ -699,8 +722,7 @@ function newFolderDialog() {
   return new Promise(res => {
     let done = false;
     const finish = v => { if (!done) { done = true; res(v); } };
-    const used = new Set(S.folders.map(f => f.color));
-    let color = (COLORS.find(c => !used.has(c.c)) || COLORS[S.folders.length % COLORS.length]).c;
+    let color = nextColor();
     let state = activeFolders().length < S.activeLimit ? 'active' : 'someday';
     refreshSuggestions();
     const { panel, close } = openSheet(
@@ -1148,18 +1170,40 @@ function vShowNote() {
   el.hidden = !txt; el.textContent = txt;
 }
 
-/* Guardar en carpeta (como en Pinterest) */
+/* Guardar en carpeta (como en Pinterest): lista + buscador */
+const normTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+function nextColor() {
+  const used = new Set(S.folders.map(f => f.color));
+  return (COLORS.find(c => !used.has(c.c)) || COLORS[S.folders.length % COLORS.length]).c;
+}
 function openSaveSheet(id) {
   const p = S.byId.get(id); if (!p) return;
-  const html = `<h3 class="sh-title">Guardar en</h3><div class="folder-list">` +
-    sortedFolders().map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('') +
-    `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button></div>`;
-  const { panel, close } = openSheet(html);
+  const { panel, close } = openSheet(
+    `<h3 class="sh-title">Guardar en</h3>
+     <div class="search-box">${icon('search')}<input class="inp" id="sv-q" type="search" placeholder="Buscar carpeta" autocomplete="off" enterkeyhint="done"></div>
+     <div class="folder-list" id="sv-list"></div>`);
+  const q = $('#sv-q', panel), list = $('#sv-list', panel);
+  const draw = () => {
+    const raw = q.value.trim(), nq = normTxt(raw);
+    const fs = sortedFolders().filter(f => !nq || normTxt(f.name).includes(nq));
+    let h = fs.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
+    if (raw && !S.folders.some(f => normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
+    if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
+    if (raw && !fs.length && !h) h = '<p class="muted">Sin resultados.</p>';
+    list.innerHTML = h;
+  };
+  draw();
+  q.addEventListener('input', draw);
   panel.onclick = async e => {
     const b = e.target.closest('[data-f]'); if (!b) return;
-    const f = b.dataset.f; close();
-    if (f === '__new') { const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id); }
-    else if (f !== p.folderId) await doMove(id, f);
+    const f = b.dataset.f;
+    if (f === '__create') {
+      const name = q.value.trim().slice(0, 40); close();
+      const nf = await createFolder(name, nextColor(), false);
+      await doMove(id, nf.id);
+    } else if (f === '__new') {
+      close(); const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id);
+    } else { close(); if (f !== p.folderId) await doMove(id, f); }
   };
 }
 
@@ -1401,7 +1445,7 @@ function bindUI() {
   const sizeStep = async d => {
     const w = document.documentElement.clientWidth;
     const next = S.size + d;
-    if (colsFor(w) === clamp(baseCols(w) - next, 1, 8)) return;   // ya en el límite
+    if (layoutFor(w) === layoutFor(w, next)) return;   // ya en el límite
     S.size = next; markAllDirty(); renderSizeLimit();
     await metaSet('size', S.size);
   };
@@ -1420,7 +1464,7 @@ function bindUI() {
   let rT;
   addEventListener('resize', () => {
     clearTimeout(rT);
-    rT = setTimeout(() => { const m = masonryOf(S.view); if (m && m.n !== m.colCount()) rerenderCurrent(true); }, 200);
+    rT = setTimeout(() => { const m = masonryOf(S.view); if (m && m.layout !== m.layoutNow()) rerenderCurrent(true); }, 200);
   });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') updateReminder(); });
 }

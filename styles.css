@@ -1,14 +1,14 @@
-/* MyInterest — paleta "Pizarra" (modo oscuro siempre) */
+/* MyInterest — paleta "Lavanda" (modo oscuro siempre) */
 :root {
-  --bg: #111418;
-  --bar-bg: rgba(17, 20, 24, .88);
-  --surface: #1a1f26;
-  --surface2: #252b34;
-  --text: #edf0f4;
-  --muted: #9aa3ae;
-  --line: #2e3540;
-  --accent: #e0b36a;
-  --accent-ink: #1a1408;
+  --bg: #121116;
+  --bar-bg: rgba(18, 17, 22, .88);
+  --surface: #1b1a21;
+  --surface2: #27252f;
+  --text: #efedf3;
+  --muted: #a29fae;
+  --line: #322f3b;
+  --accent: #b3a3e6;
+  --accent-ink: #17131f;
   --danger: #d58aa0;
   --shadow: 0 8px 30px rgba(0, 0, 0, .55);
   --gap: 8px;
@@ -226,13 +226,14 @@ main {
 .act-thumb { width: 64px; height: 64px; border-radius: 12px; object-fit: cover; background: var(--surface2); flex: none; }
 .act-info { font-size: 17px; color: var(--muted); }
 .act-info .chipc { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; }
-.act-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.act-grid { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 10px; }
 .act-btn {
   min-height: 76px; border-radius: 16px; background: var(--surface2);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   font-weight: 600; font-size: 17px;
 }
-.act-btn .ic { font-size: 34px; }
+.act-btn .ic { font-size: 32px; }
+.act-btn.save { background: var(--accent); color: var(--accent-ink); }
 .act-btn.danger { color: var(--danger); }
 
 .folder-list { display: flex; flex-direction: column; gap: 6px; }
@@ -378,3 +379,11 @@ main {
 .stepper b { flex: 1; text-align: center; font-size: 22px; }
 .inp.num { flex: 1; text-align: center; font-size: 24px; font-weight: 700; padding: 8px; -moz-appearance: textfield; }
 .inp.num::-webkit-outer-spin-button, .inp.num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Tamaño mixto: foto a todo el ancho entre bloques de 2 columnas */
+.masonry > .tile.full { margin-top: var(--gap); margin-bottom: var(--gap); }
+.masonry > .mrow + .mrow { margin-top: var(--gap); }
+/* Buscador de carpetas */
+.search-box { position: relative; margin-bottom: 12px; }
+.search-box .ic { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 22px; color: var(--muted); pointer-events: none; }
+.search-box .inp { padding-left: 46px; }
