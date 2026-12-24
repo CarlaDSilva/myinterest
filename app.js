@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.11 · Helado de frutos rojos';
+const VERSION = '1.12 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -805,6 +805,7 @@ async function doDelete(id) {
   try { [thumb, orig] = await Promise.all([getThumbAny(id).then(copy), getOriginal(id).then(copy)]); }
   catch (e) { thumb = orig = null; }
   trackHandled(p, null);
+  if (C.cache[id]) { delete C.cache[id]; saveCache(); }
   await deletePhotos([id]);
   afterChange([id], { deleted: true });
   S.byId.delete(id);
@@ -1339,7 +1340,12 @@ async function vLoad() {
   if (V.isVideo) $('#v-loading').hidden = false;
   const o = await getOriginalAny(id);
   $('#v-loading').hidden = true;
-  if (token !== V.token || !o) return;
+  if (token !== V.token) return;
+  if (!o) {
+    if (V.isVideo) { $('#v-loading').hidden = false; $('#v-loading').textContent = p && p.nov ? 'Este vídeo solo está en el dispositivo donde lo importaste' : 'No se pudo cargar el vídeo'; }
+    return;
+  }
+  $('#v-loading').textContent = 'Cargando vídeo…';
   if (V.isVideo) {
     const u = URL.createObjectURL(o);
     if (V.url) vid.poster = V.url;
@@ -1660,6 +1666,14 @@ function bindUI() {
   // Nube
   $('#cloud-connect').onclick = connectCloud;
   $('#cloud-key').addEventListener('keydown', e => { if (e.key === 'Enter') connectCloud(); });
+  $('#cache-input').addEventListener('change', () => setCacheLimit(parseFloat(String($('#cache-input').value).replace(',', '.'))));
+  $('#video-mode').onclick = async e => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    C.videoMode = b.dataset.v; await metaSet('videoMode', C.videoMode); renderCacheUI(); uploadLoop();
+  };
+  $('#video-mb').addEventListener('change', async () => {
+    C.videoMB = clamp(parseInt($('#video-mb').value, 10) || 30, 1, 5000); await metaSet('videoMB', C.videoMB); renderCacheUI(); uploadLoop();
+  });
   $('#cloud-lighten').onchange = async e => { C.lighten = e.target.checked; await metaSet('cloudLighten', C.lighten); updateCloudUI(); };
   $('#cloud-sync').onclick = () => { C.full = false; runSync({ manual: true }); };
   $('#cloud-disconnect').onclick = async () => {
@@ -1751,7 +1765,7 @@ function bindUI() {
    4. El Worker se niega a pasar de 9 GB: nunca se sale del plan gratis.
    ========================================================= */
 const WORKER_URL = (() => { try { return localStorage.getItem('mi_worker_url') || 'https://myinterest.carlita.workers.dev'; } catch (e) { return 'https://myinterest.carlita.workers.dev'; } })();
-const C = { cursor: '', legacyDone: false, blobGone: new Set(), blobMine: new Set(), sentUploaded: null, lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
+const C = { cache: {}, cacheGB: 1, videoMode: 'all', videoMB: 30, cursor: '', legacyDone: false, blobGone: new Set(), blobMine: new Set(), sentUploaded: null, lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
   uploaded: new Set(), full: false, monthLimit: false, usage: null, status: '', upLeft: 0, error: '' };
 const cloudOn = () => !!C.key;
 function loadCloud() { try { C.key = localStorage.getItem('mi_sync_key') || ''; } catch (e) { C.key = ''; } }
@@ -1764,11 +1778,11 @@ function scheduleSync(ms = 4000) {
 }
 
 const encP = p => ({ i: p.id, k: p.key, t: p.type || '', v: p.kind === 'video' ? 'v' : 'i', w: p.w, h: p.h,
-  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0, o: p.origin || '' });
+  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0, o: p.origin || '', x: p.nov ? 1 : 0 });
 function decP(r) {
   const cut = r.k.lastIndexOf('|');
   const p = { id: r.i, key: r.k, name: r.k.slice(0, cut), size: +r.k.slice(cut + 1), type: r.t || '', w: r.w, h: r.h,
-    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b, origin: r.o || '' };
+    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b, origin: r.o || '', nov: !!r.x };
   if (r.v === 'v') p.kind = 'video';
   return p;
 }
@@ -1923,7 +1937,7 @@ async function applyRemote(st) {
       S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key); putP.push(p);
     } else {
       let ch = false;
-      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u, origin: d.origin || l.origin || '' }); ch = true; }
+      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u, origin: d.origin || l.origin || '', nov: d.nov }); ch = true; }
       if (r.b && !l.b) { l.b = true; ch = true; }
       if (ch) putP.push(l);
     }
@@ -1972,17 +1986,25 @@ async function uploadLoop() {
   try {
     const skip = new Set();
     for (;;) {
-      const q = S.photos.filter(p => !p.b && !C.uploaded.has(p.id) && !skip.has(p.id));
+      // Pendientes: sin subir, o vídeos que se subieron sin original y ahora sí se permiten
+      const q = S.photos.filter(p => !skip.has(p.id) && (
+        (!p.b && !C.uploaded.has(p.id)) || (p.nov && p.kind === 'video' && videoAllowed(p))));
       C.upLeft = q.length; updateCloudUI();
       if (!q.length) break;
       for (const p of q) {
         if (!navigator.onLine || !cloudOn()) return;
-        if (!S.byId.has(p.id) || p.b) continue;
+        if (!S.byId.has(p.id)) continue;
+        const onlyOrig = p.b && p.nov;                    // la miniatura ya está; falta el vídeo
+        if (p.b && !onlyOrig) continue;
         const [th, o0] = await Promise.all([getThumb(p.id), getOriginal(p.id)]);
         if (!th || !o0) { skip.add(p.id); continue; }
-        const o = C.lighten ? await lighten(o0, p) : o0;
-        if (o !== o0) C.saved += o0.size - o.size;
-        for (const [k, blob] of [['t', th], ['o', o]]) {
+        // Vídeo que no se debe subir: solo miniatura, y se marca "sin original en la nube"
+        const sendOrig = p.kind !== 'video' || videoAllowed(p);
+        if (!sendOrig && onlyOrig) { skip.add(p.id); continue; }
+        const o = sendOrig ? (C.lighten ? await lighten(o0, p) : o0) : null;
+        if (o && o !== o0) C.saved += o0.size - o.size;
+        const parts = onlyOrig ? [['o', o]] : sendOrig ? [['t', th], ['o', o]] : [['t', th]];
+        for (const [k, blob] of parts) {
           const r = await api(`/b/${k}/${p.id}`, { method: 'PUT', headers: { 'Content-Type': blob.type || (k === 't' ? 'image/jpeg' : 'application/octet-stream') }, body: blob });
           if (r.status === 507) {
             C.full = true; try { C.usage = await r.json(); } catch (e) {}
@@ -1993,9 +2015,12 @@ async function uploadLoop() {
           if (!r.ok) throw new Error('subida ' + r.status);
           try { const j = await r.json(); if (j.bytes != null) C.usage = { bytes: j.bytes, limit: j.limit }; } catch (e) {}
         }
+        const wasNov = !!p.nov;
         p.b = true; C.uploaded.add(p.id);
         metaSet('cloudSaved', C.saved).catch(() => {});
-        await putPhotos([p], false);
+        if (!sendOrig) { p.nov = true; await putPhotos([p]); }          // se sincroniza la marca
+        else if (wasNov) { p.nov = false; await putPhotos([p]); }
+        else await putPhotos([p], false);
         C.upLeft--; updateCloudUI();
         if (C.uploaded.size % 20 === 0) { metaSet('cloudUploaded', [...C.uploaded]).catch(() => {}); scheduleSync(300); }
       }
@@ -2007,6 +2032,13 @@ async function uploadLoop() {
     if (C.uploaded.size) scheduleSync(800);
     updateCloudUI();
   }
+}
+
+/* ¿Se sube este vídeo a la nube? Según el ajuste: todos, solo los ligeros o ninguno */
+function videoAllowed(p) {
+  if (C.videoMode === 'none') return false;
+  if (C.videoMode === 'small') return (p.size || 0) <= C.videoMB * 1024 * 1024;
+  return true;
 }
 
 /* Aligerar una foto antes de subirla: lado largo como máximo 2560 px, JPEG al 85 %.
@@ -2053,11 +2085,55 @@ function pumpFetch() {
 }
 async function getThumbAny(id) { const b = await getThumb(id); if (b) return b; const p = S.byId.get(id); return p && p.b ? cloudThumb(id) : null; }
 async function getOriginalAny(id) {
-  const b = await getOriginal(id); if (b) return b;
-  const p = S.byId.get(id); if (!p || !p.b) return null;
+  const b = await getOriginal(id);
+  if (b) { if (C.cache[id]) { C.cache[id].at = Date.now(); saveCache(); } return b; }
+  const p = S.byId.get(id); if (!p || !p.b || p.nov) return null;
   const o = await cloudGet('o', id);
-  if (o) { try { await idbPut('originals', o, id); } catch (e) {} }
+  if (o) {
+    if (C.cacheGB > 0) {
+      try { await idbPut('originals', o, id); C.cache[id] = { s: o.size, at: Date.now() }; saveCache(); await trimCache(C.cacheGB); } catch (e) {}
+    }
+  }
   return o;
+}
+/* Fotos abiertas guardadas: solo las que se DESCARGARON de la nube (nunca las importadas aquí) */
+let cacheT = null;
+function saveCache() { clearTimeout(cacheT); cacheT = setTimeout(() => metaSet('cloudCache', C.cache).catch(() => {}), 800); }
+const cacheBytes = () => Object.values(C.cache).reduce((n, e) => n + (e.s || 0), 0);
+function cachePlan(gb) {   // qué habría que borrar para quedar por debajo de gb
+  const limit = gb * 1024 ** 3; let total = cacheBytes(); const out = [];
+  for (const [id, e] of Object.entries(C.cache).sort((a, b) => a[1].at - b[1].at)) {
+    if (total <= limit) break;
+    out.push(id); total -= e.s || 0;
+  }
+  return out;
+}
+async function trimCache(gb, ids = cachePlan(gb)) {
+  if (!ids.length) return 0;
+  const t = tx('originals', 'readwrite'); ids.forEach(id => t.objectStore('originals').delete(id)); await txDone(t);
+  ids.forEach(id => delete C.cache[id]); saveCache();
+  return ids.length;
+}
+async function setCacheLimit(gb) {
+  gb = Math.max(0, Math.round((isNaN(gb) ? C.cacheGB : gb) * 10) / 10);
+  const ids = cachePlan(gb);
+  if (ids.length) {
+    const bytes = ids.reduce((n, id) => n + (C.cache[id].s || 0), 0);
+    const ok = await ask('Se borrarán fotos de este dispositivo',
+      `Con ${gb ? gb.toString().replace('.', ',') + ' GB' : 'el límite a 0'} hay que quitar de este dispositivo ${plural(ids.length, 'foto abierta', 'fotos abiertas')} (${fmtBytes(bytes)}), empezando por las que hace más tiempo que no abres.<br>Siguen en la nube y se vuelven a descargar si las abres.`,
+      [{ label: 'Borrar y aplicar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
+    if (!ok) { renderCacheUI(); return; }
+    await trimCache(gb, ids);
+  }
+  C.cacheGB = gb; await metaSet('cacheGB', gb);
+  renderCacheUI();
+  toast(gb ? `Máximo ${gb.toString().replace('.', ',')} GB de fotos abiertas` : 'No se guardan fotos abiertas');
+}
+function renderCacheUI() {
+  const i = $('#cache-input'); if (i) i.value = String(C.cacheGB).replace('.', ',');
+  const l = $('#cache-label'); if (l) l.textContent = `Ahora: ${fmtBytes(cacheBytes())} en ${plural(Object.keys(C.cache).length, 'foto', 'fotos')}`;
+  $$('#video-mode button').forEach(b => b.classList.toggle('on', b.dataset.v === C.videoMode));
+  const vm = $('#video-mb'); if (vm) { vm.value = C.videoMB; vm.closest('.vid-mb').hidden = C.videoMode !== 'small'; }
 }
 
 /* Conectar con una contraseña */
@@ -2071,6 +2147,7 @@ async function connectCloud() {
     if (!r.ok) { $('#cloud-msg').textContent = `La nube respondió con un error (${r.status}). ¿Está desplegado el Worker?`; return; }
     C.usage = await r.json();
     C.key = key; C.error = ''; C.full = false; C.monthLimit = false;
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
     try { localStorage.setItem('mi_sync_key', key); } catch (e) {}
     $('#cloud-key').value = ''; $('#cloud-msg').textContent = '';
     updateCloudUI();
@@ -2096,6 +2173,7 @@ function updateCloudUI() {
   const offEl = $('#cloud-off'), onEl = $('#cloud-on'); if (!offEl) return;
   offEl.hidden = on; onEl.hidden = !on;
   const lt = $('#cloud-lighten'); if (lt) lt.checked = C.lighten;
+  renderCacheUI();
   if (!on) return;
   const u = C.usage;
   const ago = C.lastSync ? fmtAgo(C.lastSync) : 'nunca';
@@ -2230,6 +2308,11 @@ async function init() {
   C.uploaded = new Set(await metaGet('cloudUploaded', []));
   loadCloud();
   C.lighten = await metaGet('cloudLighten', true);
+  C.cache = await metaGet('cloudCache', {}) || {};
+  C.cacheGB = await metaGet('cacheGB', 1);
+  C.videoMode = await metaGet('videoMode', 'all');
+  C.videoMB = await metaGet('videoMB', 30);
+  if (C.key) { try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {} }
   C.saved = await metaGet('cloudSaved', 0);
   // Fotos y carpetas de versiones anteriores: sin hora de cambio
   const oldP = S.photos.filter(p => !p.u), oldF = S.folders.filter(f => !f.u);

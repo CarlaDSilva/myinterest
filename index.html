@@ -114,6 +114,12 @@
         <div id="cloud-on" hidden>
           <div class="stats" id="cloud-stats"></div>
           <label class="chk light-toggle"><input type="checkbox" id="cloud-lighten" checked><span class="fname">Aligerar fotos al subir</span></label>
+          <p class="field-label" style="margin:14px 0 6px">Vídeos que se suben a la nube</p>
+          <div class="seg" id="video-mode"><button data-v="all">Todos</button><button data-v="small">Ligeros</button><button data-v="none">Ninguno</button></div>
+          <div class="vid-mb stepper" style="margin-top:8px" hidden><span class="muted">Hasta</span><input id="video-mb" class="inp num" type="number" inputmode="numeric" min="1" max="5000"><span class="muted">MB</span></div>
+          <p class="field-label" style="margin:14px 0 6px">Fotos abiertas guardadas en este dispositivo (GB)</p>
+          <input id="cache-input" class="inp num" type="text" inputmode="decimal" aria-label="Máximo en GB">
+          <p class="muted small-text" id="cache-label"></p>
           <p class="muted small-text">Las fotos que van a la nube se reducen a 2560 px por el lado largo (más que suficiente para iPhone e iPad). La copia de este dispositivo no se toca. Los vídeos se suben tal cual.</p>
           <div class="btn-row" style="margin-top:12px">
             <button class="btn primary" id="cloud-sync"><span data-i="sync"></span> Sincronizar</button>
