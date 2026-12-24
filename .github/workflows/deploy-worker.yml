@@ -1,0 +1,26 @@
+name: Desplegar Worker
+
+# Se ejecuta solo cuando cambia algo del Worker en main, o a mano desde la pestaña Actions
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: wrangler deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          secrets: |
+            SYNC_KEY
+        env:
+          SYNC_KEY: ${{ secrets.SYNC_KEY }}

@@ -1,17 +1,20 @@
-# MyInterest 1.4 · Helado de frutos rojos — Guía
+# MyInterest 1.5 · Niebla de mar — Guía
 
 ## 1. Los archivos
 
 | Archivo | Para qué sirve |
 |---|---|
 | `index.html` | La estructura de la app: pantallas, botones, menús. Es lo que abre Safari. |
-| `styles.css` | El aspecto: colores (paleta Helado de frutos rojos), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
+| `styles.css` | El aspecto: colores (paleta Niebla de mar), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
 | `app.js` | Todo lo que hace la app: importar, miniaturas, feed, pulsación larga, carpetas, filtros, Hechos, copia de seguridad, visor con zoom, tutorial. |
 | `sw.js` | El *service worker* (*trabajador de servicio*): un script que guarda los archivos de la app en el iPhone para que abra sin conexión y se actualice sola cuando subes una versión nueva. |
 | `manifest.webmanifest` | El *manifest* (*manifiesto*): nombre, icono y colores que usa iOS al instalarla en la pantalla de inicio. |
 | `icon-180.png` | Icono de la pantalla de inicio del iPhone/iPad (*apple-touch-icon*). |
 | `icon-192.png`, `icon-512.png` | Iconos para el *manifest*. |
-| `GUIA.md` | Esta guía. No hace falta subirla. |
+| `worker/worker.js` | El Worker de Cloudflare: recibe los cambios de cada dispositivo, los une y guarda fotos y datos en R2. Se niega a pasar de 9 GB. |
+| `worker/wrangler.toml` | Configuración del Worker: nombre `myinterest`, bucket R2 `myinterest`, `keep_vars = true`. |
+| `.github/workflows/deploy-worker.yml` | GitHub Actions: despliega el Worker solo cada vez que cambia algo en `worker/`. |
+| `GUIA.md` | Esta guía. |
 
 Todos los archivos van en la raíz, sin carpetas: así se suben de golpe desde el iPad.
 
@@ -71,3 +74,22 @@ Marca cada punto:
 13. Prueba de restauración (opcional): borra la app de la pantalla de inicio, vuelve a instalarla, toca **primero** *Importar copia* y **después** importa las 20 fotos. Cada foto debe volver a su carpeta, y la borrada no debe entrar.
 
 Si todo eso funciona, importa las 4.000 **por tandas de 300–500**, con el iPhone enchufado y la app abierta. Al terminar, exporta la copia.
+
+## 6. Nube (Cloudflare R2) — puesta en marcha
+
+Qué hace: cada cambio (carpeta, nota, Hecho, borrado) se apunta con su hora y se envía al Worker. El Worker lo une con lo de los otros dispositivos: si dos cambian lo mismo, gana el más reciente. Las fotos y vídeos se suben de uno en uno mientras la app está abierta. Los demás dispositivos descargan las miniaturas al verlas y los originales al abrirlos.
+
+Tope de gasto: Cloudflare no permite poner un límite de gasto a R2, así que lo pone el Worker. Se niega a guardar más de 9 GB (el plan gratis incluye 10 GB) y más de 900.000 escrituras al mes (el plan gratis incluye 1.000.000).
+
+Pasos (una sola vez):
+1. Cloudflare → **R2** → activar → **Create bucket** → nombre `myinterest`.
+2. Cloudflare → **My Profile → API Tokens → Create Token** → plantilla **Edit Cloudflare Workers** + permiso **Account · Workers R2 Storage · Edit** → crear y copiar el token.
+3. GitHub → repositorio `myinterest` → **Settings → Secrets and variables → Actions → New repository secret**:
+   - `CLOUDFLARE_API_TOKEN` = el token del paso 2
+   - `SYNC_KEY` = una contraseña que inventes (larga, por ejemplo tres palabras y un número)
+   - `CLOUDFLARE_ACCOUNT_ID` (solo si el despliegue falla pidiendo la cuenta) = el *Account ID* que aparece en la portada de Cloudflare
+4. GitHub → **Actions** → **Desplegar Worker** → **Run workflow**. Cuando salga en verde, el Worker está en `https://myinterest.carlita.workers.dev`.
+5. Cloudflare → **Manage Account → Billing → Billable Usage → Create budget alert** → 0,01 $. Es solo un aviso por correo, por si acaso.
+6. En la app: **Ajustes → Nube** → escribe la misma contraseña de `SYNC_KEY` → **Conectar**. Repite en cada dispositivo.
+
+Importante: la subida solo avanza con la app abierta (iOS para las apps web en segundo plano). Debajo del contador verás "subiendo N" mientras quedan fotos por subir.

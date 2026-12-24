@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.4 · Helado de frutos rojos';
+const VERSION = '1.5 · Niebla de mar';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -40,6 +40,10 @@ const ICONS = {
   folderOut: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 16v-6M9 12.5l3-3 3 3"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
   minus: '<path d="M5 12h14"/>',
+  play: '<path d="M8 5.5v13l11-6.5z"/>',
+  cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.5 4.3 4.3 0 0 0 7 18z"/>',
+  sync: '<path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/>',
+  file: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>'
 };
 
@@ -98,17 +102,26 @@ const txDone = t => new Promise((res, rej) => {
 const getAll = store => reqP(tx(store).objectStore(store).getAll());
 async function metaGet(k, def) { const v = await reqP(tx('meta').objectStore('meta').get(k)); return v === undefined ? def : v; }
 async function metaSet(k, v) { const t = tx('meta', 'readwrite'); t.objectStore('meta').put(v, k); return txDone(t); }
-async function putPhotos(list) {
+/* touch = true → es un cambio de la usuaria: se apunta la hora (u) y se avisa a la nube */
+async function putPhotos(list, touch = true) {
   if (!list.length) return;
+  if (touch) { const now = Date.now(); list.forEach(p => { p.u = now; }); }
   const t = tx('photos', 'readwrite'); const s = t.objectStore('photos');
-  list.forEach(p => s.put(p)); return txDone(t);
+  list.forEach(p => s.put(p)); await txDone(t);
+  if (touch) scheduleSync();
 }
-async function putFolders(list) {
+async function putFolders(list, touch = true) {
   if (!list.length) return;
+  if (touch) { const now = Date.now(); list.forEach(f => { f.u = now; delete S.tombF[f.id]; }); }
   const t = tx('folders', 'readwrite'); const s = t.objectStore('folders');
-  list.forEach(f => s.put(f)); return txDone(t);
+  list.forEach(f => s.put(f)); await txDone(t);
+  if (touch) { saveTombs(); scheduleSync(); }
 }
-async function delFolderDB(id) { const t = tx('folders', 'readwrite'); t.objectStore('folders').delete(id); return txDone(t); }
+async function delFolderDB(id, touch = true) {
+  const t = tx('folders', 'readwrite'); t.objectStore('folders').delete(id); await txDone(t);
+  if (touch) { S.tombF[id] = Date.now(); saveTombs(); scheduleSync(); }
+}
+async function idbPut(store, val, key) { const t = tx(store, 'readwrite'); t.objectStore(store).put(val, key); return txDone(t); }
 async function getThumbs(ids) { const s = tx('thumbs').objectStore('thumbs'); return Promise.all(ids.map(id => reqP(s.get(id)))); }
 const getThumb = id => reqP(tx('thumbs').objectStore('thumbs').get(id));
 const getOriginal = id => reqP(tx('originals').objectStore('originals').get(id));
@@ -127,8 +140,11 @@ const S = {
   scroll: {}, dirty: { feed: true, folder: true, done: true },
   importing: false, reloadPending: false,
   size: 0,                 // + = fotos más grandes (menos columnas)
-  activeLimit: DEFAULT_LIMIT
+  activeLimit: DEFAULT_LIMIT,
+  tombP: {}, tombF: {},    // borrados con su hora (para sincronizar)
+  forgetAt: 0, settingsU: 0
 };
+const saveTombs = () => Promise.all([metaSet('tombP', S.tombP), metaSet('tombF', S.tombF)]).catch(() => {});
 
 const isPending = p => !p.folderId && !p.doneAt;
 const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0), 0);
@@ -222,7 +238,7 @@ class Masonry {
     const t = document.createElement('div');
     t.className = 'tile'; t.dataset.id = p.id;
     t.style.aspectRatio = `${p.w || 1} / ${p.h || 1}`;
-    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
+    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>${p.kind === 'video' ? `<span class="vb">${icon('play')}</span>` : ''}` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
     this.paint(t, p);
     return t;
   }
@@ -237,13 +253,17 @@ class Masonry {
     if (!ids.length) return;
     try {
       const blobs = await getThumbs(ids);
-      ids.forEach((id, i) => {
-        const t = this.tiles.get(id), b = blobs[i];
-        if (!t || !b) return;
+      const show = (id, b) => {
+        const t = this.tiles.get(id);
+        if (!t || !b || this.urls.has(id)) return;
         const u = URL.createObjectURL(b); this.urls.set(id, u);
         const img = t.querySelector('img');
         img.onload = () => t.classList.add('ready');
         img.src = u;
+      };
+      ids.forEach((id, i) => {
+        if (blobs[i]) show(id, blobs[i]);
+        else { const p = S.byId.get(id); if (p && p.b && cloudOn()) cloudThumb(id).then(b => show(id, b)); }
       });
     } catch (e) { console.warn('miniaturas', e); }
   }
@@ -426,11 +446,13 @@ async function changeLimit(n) {
     act = activeFolders();
   }
   S.activeLimit = n; await metaSet('activeLimit', n);
+  S.settingsU = Date.now(); await metaSet('settingsU', S.settingsU); scheduleSync();
   renderSizeLimit();
   toast(n === 1 ? 'Máximo: 1 carpeta activa' : `Máximo: ${n} carpetas activas`);
 }
 async function renderSettings() {
   renderSizeLimit();
+  updateCloudUI();
   $('#set-version').textContent = VERSION;
   const total = S.photos.length, pend = pendingCount();
   const inF = S.photos.filter(p => p.folderId && !p.doneAt).length;
@@ -670,18 +692,22 @@ async function deletePhotos(ids) {
   const set = new Set(ids);
   ids.forEach(id => { const p = S.byId.get(id); if (p) { S.keys.delete(p.key); S.deletedKeys.add(p.key); } });
   S.photos = S.photos.filter(p => !set.has(p.id));
-  await saveDeleted();
+  const now = Date.now(); ids.forEach(id => { S.tombP[id] = now; });
+  await saveDeleted(); saveTombs(); scheduleSync();
 }
 async function doDelete(id) {
   const p = S.byId.get(id); if (!p) return;
   const copy = async b => b ? new Blob([await b.arrayBuffer()], { type: b.type }) : null;
   let thumb, orig;
-  try { [thumb, orig] = await Promise.all([getThumb(id).then(copy), getOriginal(id).then(copy)]); }
+  try { [thumb, orig] = await Promise.all([getThumbAny(id).then(copy), getOriginal(id).then(copy)]); }
   catch (e) { thumb = orig = null; }
   await deletePhotos([id]);
   afterChange([id], { deleted: true });
   S.byId.delete(id);
-  toast('Borrada de la app', (!thumb || !orig) ? null : async () => {
+  const canUndo = thumb && (orig || p.b);
+  toast('Borrada de la app', !canUndo ? null : async () => {
+    p.u = Date.now(); delete S.tombP[id]; saveTombs();
+    if (!orig) p.b = !!p.b; else p.b = false;     // si tenemos el original, se vuelve a subir
     const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
     t.objectStore('photos').put(p);
     if (thumb) t.objectStore('thumbs').put(thumb, id);
@@ -689,7 +715,7 @@ async function doDelete(id) {
     await txDone(t);
     S.byId.set(id, p); S.photos.push(p); sortPhotos();
     S.keys.add(p.key); S.deletedKeys.delete(p.key); await saveDeleted();
-    markAllDirty(); rerenderCurrent(true);
+    markAllDirty(); rerenderCurrent(true); scheduleSync();
   });
 }
 
@@ -797,7 +823,7 @@ async function deleteFolder(f) {
   S.filters.show = S.filters.show.filter(x => x !== f.id); await saveFilters();
   markAllDirty(); showTab('folders'); updateCounter();
   toast('Carpeta borrada', async () => {
-    S.folders.push(prevF); indexFolders(); await putFolders([prevF]);
+    delete S.tombF[prevF.id]; S.folders.push(prevF); indexFolders(); await putFolders([prevF]);
     if (wasShown) { S.filters.show.push(prevF.id); await saveFilters(); }
     await restorePhotos(prevP);
   });
@@ -881,7 +907,40 @@ async function makeThumb(blob) {
   } finally { d.close(); }
 }
 const isQuota = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
-const isImageFile = f => (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp)$/i.test(f.name);
+const VIDEO_RE = /\.(mp4|mov|m4v|webm|3gp)$/i;
+const isVideoFile = f => (f.type && f.type.startsWith('video/')) || VIDEO_RE.test(f.name);
+const isImageFile = f => isVideoFile(f) || (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp)$/i.test(f.name);
+
+/* Miniatura de un vídeo: un fotograma de cerca del principio */
+async function videoThumb(blob) {
+  const url = URL.createObjectURL(blob);
+  const v = document.createElement('video');
+  try {
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+    await new Promise((res, rej) => {
+      v.onloadeddata = res; v.onerror = () => rej(new Error('video'));
+      setTimeout(() => rej(new Error('timeout')), 20000);
+    });
+    const at = Math.min(1, (v.duration || 3) / 3);
+    await new Promise(res => { v.onseeked = res; try { v.currentTime = at; } catch (e) { res(); } setTimeout(res, 4000); });
+    const w = v.videoWidth, h = v.videoHeight;
+    if (!w || !h) throw new Error('size');
+    const sc = Math.min(1, THUMB_W / w);
+    const c = document.createElement('canvas'); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const thumb = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+    c.width = c.height = 0;
+    if (!thumb) throw new Error('thumb');
+    return { thumb, w, h };
+  } catch (e) {
+    // Si el navegador no puede leer el vídeo, se usa una miniatura lisa
+    const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+    const x = c.getContext('2d'); x.fillStyle = '#26323a'; x.fillRect(0, 0, 320, 180);
+    x.fillStyle = '#ffffff'; x.beginPath(); x.moveTo(140, 60); x.lineTo(140, 120); x.lineTo(190, 90); x.fill();
+    const thumb = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+    return { thumb, w: 16, h: 9 };
+  } finally { v.removeAttribute('src'); v.load && v.load(); URL.revokeObjectURL(url); }
+}
 
 function takeRestore(p) {
   const pr = S.pendingRestore || {};
@@ -899,7 +958,8 @@ function takeRestore(p) {
 }
 
 async function importFiles(fileList) {
-  const files = [...fileList];
+  const files = [...fileList].sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'es'));
+  if (cloudOn()) { try { await runSync(); } catch (e) {} }   // así se detectan las que ya subió otro dispositivo
   const seen = new Set();
   const todo = []; let dup = 0, wasDeleted = 0, notImg = 0;
   for (const f of files) {
@@ -944,9 +1004,12 @@ async function importFiles(fileList) {
     if (stop) break;
     const f = todo[i];
     try {
-      const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' });
-      const { thumb, w, h } = await makeThumb(blob);
-      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: blob.type, w, h, folderId: null, doneAt: null, note: '', addedAt: base + i };
+      const video = isVideoFile(f);
+      // Los vídeos se guardan sin copiarlos a memoria (pueden pesar cientos de MB)
+      const blob = video ? f : new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' });
+      const { thumb, w, h } = video ? await videoThumb(blob) : await makeThumb(blob);
+      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: f.type || (video ? 'video/mp4' : 'image/jpeg'), w, h, folderId: null, doneAt: null, note: '', addedAt: base + i, u: Date.now(), b: false };
+      if (video) p.kind = 'video';
       if (takeRestore(p)) restored++;
       const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
       t.objectStore('photos').put(p);
@@ -972,13 +1035,14 @@ async function importFiles(fileList) {
   if (stop) text += '<br>Has parado la importación: puedes seguir eligiendo las mismas fotos, las ya importadas se ignoran.';
   if (full) text = '<b>El almacenamiento se ha llenado.</b> Lo importado hasta ahora está guardado.<br>' + text;
   await ask(full ? 'Sin espacio' : 'Importación terminada', text, [{ label: 'Vale', kind: 'primary' }]);
+  scheduleSync(800);
   if (S.reloadPending) location.reload();
 }
 function summaryText(ok, dup, del, notImg, err) {
   const parts = [`Importadas: <b>${ok.toLocaleString('es-ES')}</b>`];
   if (dup) parts.push(`Repetidas ignoradas: ${dup.toLocaleString('es-ES')}`);
   if (del) parts.push(`Ignoradas porque las borraste antes: ${del.toLocaleString('es-ES')}`);
-  if (notImg) parts.push(`No eran imágenes: ${notImg}`);
+  if (notImg) parts.push(`No eran fotos ni vídeos: ${notImg}`);
   if (err) parts.push(`No se pudieron leer: ${err}`);
   return parts.join('<br>');
 }
@@ -1120,6 +1184,8 @@ function openViewer(ctx, id) {
   vLoad();
 }
 function closeViewer() {
+  const vid = $('#v-vid'); vid.pause(); vid.removeAttribute('src'); vid.hidden = true;
+  if (V.vurl) { URL.revokeObjectURL(V.vurl); V.vurl = null; }
   $('#viewer').hidden = true;
   if ($('#sheet').hidden) document.body.classList.remove('locked');
   V.token++;
@@ -1144,13 +1210,25 @@ async function vLoad() {
   vReset();
   $('#v-count').textContent = `${(V.i + 1).toLocaleString('es-ES')} / ${V.list.length.toLocaleString('es-ES')}`;
   vShowNote();
-  const img = vImg();
-  const th = await getThumb(id);
+  const img = vImg(), vid = $('#v-vid');
+  const p = S.byId.get(id);
+  V.isVideo = !!(p && p.kind === 'video');
+  vid.pause(); vid.removeAttribute('src'); vid.removeAttribute('poster'); vid.hidden = true; img.hidden = false;
+  const th = await getThumbAny(id);
   if (token !== V.token) return;
   if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
   if (th) { V.url = URL.createObjectURL(th); img.src = V.url; }
-  const o = await getOriginal(id);
+  if (V.isVideo) $('#v-loading').hidden = false;
+  const o = await getOriginalAny(id);
+  $('#v-loading').hidden = true;
   if (token !== V.token || !o) return;
+  if (V.isVideo) {
+    const u = URL.createObjectURL(o);
+    if (V.url) vid.poster = V.url;
+    vid.src = u; vid.hidden = false; img.hidden = true;
+    V.vurl && URL.revokeObjectURL(V.vurl); V.vurl = u;
+    return;
+  }
   const u = URL.createObjectURL(o);
   const pre = new Image();
   pre.onload = () => {
@@ -1251,7 +1329,7 @@ function openNoteSheet(id) {
 /* Guardar la imagen en el iPhone (Fotos o Archivos) */
 async function shareOriginal(id) {
   const p = S.byId.get(id); if (!p) return;
-  const o = await getOriginal(id); if (!o) return;
+  const o = await getOriginalAny(id); if (!o) { toast('No se pudo descargar'); return; }
   try {
     const file = new File([o], p.name, { type: o.type || p.type || 'image/jpeg' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
@@ -1267,6 +1345,10 @@ function setupViewerGestures() {
   const center = () => { const r = st.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
 
   st.addEventListener('touchstart', e => {
+    if (V.isVideo) {
+      const t = e.touches[0]; g.mode = 'vswipe'; g.x0 = t.clientX; g.y0 = t.clientY; g.dx = 0; g.dy = 0;
+      return;                                   // sin preventDefault: los controles del vídeo funcionan
+    }
     e.preventDefault();
     if (e.touches.length === 2) {
       const [a, b] = e.touches;
@@ -1280,6 +1362,7 @@ function setupViewerGestures() {
   }, { passive: false });
 
   st.addEventListener('touchmove', e => {
+    if (g.mode === 'vswipe') { const t = e.touches[0]; g.dx = t.clientX - g.x0; g.dy = t.clientY - g.y0; return; }
     e.preventDefault();
     if (g.mode === 'pinch' && e.touches.length === 2) {
       const [a, b] = e.touches;
@@ -1303,6 +1386,12 @@ function setupViewerGestures() {
   }, { passive: false });
 
   st.addEventListener('touchend', e => {
+    if (g.mode === 'vswipe') {
+      g.mode = 'none';
+      if (Math.abs(g.dx) > 80 && Math.abs(g.dx) > 2 * Math.abs(g.dy)) vGo(g.dx < 0 ? 1 : -1);
+      else if (g.dy > 140 && g.dy > 2 * Math.abs(g.dx)) closeViewer();
+      return;
+    }
     e.preventDefault();
     if (e.touches.length === 1 && g.mode === 'pinch') {
       const t = e.touches[0];
@@ -1402,7 +1491,12 @@ function bindUI() {
     showTab(t);
   }));
 
-  $('#btn-import').onclick = () => $('#file-photos').click();
+  $('#btn-import').onclick = openImportChoice;
+  $('#file-folder').onchange = async e => {
+    const files = e.target.files; if (!files || !files.length) return;
+    const copy = [...files]; e.target.value = '';
+    await importFiles(copy);
+  };
   $('#file-photos').onchange = async e => {
     const files = e.target.files; if (!files || !files.length) return;
     const copy = [...files]; e.target.value = '';
@@ -1411,7 +1505,7 @@ function bindUI() {
   $('#btn-filter').onclick = openFilters;
   $('#feed-empty').onclick = async e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
-    if (b.dataset.act === 'import') $('#file-photos').click();
+    if (b.dataset.act === 'import') openImportChoice();
     if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
   };
   $('#rem-export').onclick = exportBackup;
@@ -1444,6 +1538,20 @@ function bindUI() {
     $$('#fd-state button').forEach(x => x.classList.toggle('on', x.dataset.s === f.state));
   };
 
+  // Nube
+  $('#cloud-connect').onclick = connectCloud;
+  $('#cloud-key').addEventListener('keydown', e => { if (e.key === 'Enter') connectCloud(); });
+  $('#cloud-sync').onclick = () => { C.full = false; runSync({ manual: true }); };
+  $('#cloud-disconnect').onclick = async () => {
+    const ok = await ask('Desconectar la nube', 'Las fotos se quedan en este dispositivo y en la nube. Solo deja de sincronizar.', [{ label: 'Desconectar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
+    if (!ok) return;
+    C.key = ''; try { localStorage.removeItem('mi_sync_key'); } catch (e) {}
+    updateCloudUI();
+  };
+  addEventListener('online', () => scheduleSync(1000));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(500); });
+  setInterval(() => { if (document.visibilityState === 'visible') scheduleSync(0); }, 3 * 60 * 1000);
+
   // Ajustes
   $('#set-export').onclick = exportBackup;
   $('#set-import-backup').onclick = () => $('#file-backup').click();
@@ -1452,7 +1560,9 @@ function bindUI() {
   $('#set-forget').onclick = async () => {
     const ok = await ask('Olvidar fotos borradas', 'Si vuelves a importarlas, entrarán de nuevo como Por decidir.', [{ label: 'Olvidar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
     if (!ok) return;
-    S.deletedKeys.clear(); await saveDeleted(); renderSettings();
+    S.deletedKeys.clear(); await saveDeleted();
+    S.forgetAt = Date.now(); await metaSet('forgetAt', S.forgetAt); scheduleSync();
+    renderSettings();
   };
 
   // Visor
@@ -1489,6 +1599,294 @@ function bindUI() {
     rT = setTimeout(() => { const m = masonryOf(S.view); if (m && m.layout !== m.layoutNow()) rerenderCurrent(true); }, 200);
   });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') updateReminder(); });
+}
+
+/* =========================================================
+   NUBE — Cloudflare R2 a través del Worker
+   Cómo funciona:
+   1. Cada cambio guarda la hora (u). Cada pocos segundos se envían al Worker
+      los cambios nuevos y se recibe el estado completo de la nube.
+   2. Gana siempre el cambio más reciente. Los borrados se guardan como
+      "marcas" con su hora, para que el resto de dispositivos también borren.
+   3. Las fotos se suben de una en una (miniatura + original). Las que faltan
+      en un dispositivo se descargan cuando hacen falta.
+   4. El Worker se niega a pasar de 9 GB: nunca se sale del plan gratis.
+   ========================================================= */
+const WORKER_URL = (() => { try { return localStorage.getItem('mi_worker_url') || 'https://myinterest.carlita.workers.dev'; } catch (e) { return 'https://myinterest.carlita.workers.dev'; } })();
+const C = { key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
+  uploaded: new Set(), full: false, monthLimit: false, usage: null, status: '', upLeft: 0, error: '' };
+const cloudOn = () => !!C.key;
+function loadCloud() { try { C.key = localStorage.getItem('mi_sync_key') || ''; } catch (e) { C.key = ''; } }
+async function api(path, opt = {}) {
+  return fetch(WORKER_URL + path, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + C.key } });
+}
+function scheduleSync(ms = 4000) {
+  if (!cloudOn()) return;
+  clearTimeout(C.timer); C.timer = setTimeout(() => runSync(), ms);
+}
+
+const encP = p => ({ i: p.id, k: p.key, t: p.type || '', v: p.kind === 'video' ? 'v' : 'i', w: p.w, h: p.h,
+  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0 });
+function decP(r) {
+  const cut = r.k.lastIndexOf('|');
+  const p = { id: r.i, key: r.k, name: r.k.slice(0, cut), size: +r.k.slice(cut + 1), type: r.t || '', w: r.w, h: r.h,
+    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b };
+  if (r.v === 'v') p.kind = 'video';
+  return p;
+}
+const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0 });
+
+async function runSync(opts = {}) {
+  if (!cloudOn()) return;
+  if (!navigator.onLine) { setCloudStatus('Sin conexión'); return; }
+  if (C.busy) { C.again = true; return; }
+  C.busy = true; setCloudStatus('Sincronizando…');
+  try {
+    const started = Date.now();
+    const body = {
+      photos: S.photos.filter(p => (p.u || 0) > C.lastPush).map(encP),
+      folders: S.folders.filter(f => (f.u || 0) > C.lastPush).map(encF),
+      tombP: S.tombP, tombF: S.tombF,
+      deleted: [...S.deletedKeys], forgetAt: S.forgetAt,
+      settings: { activeLimit: S.activeLimit, u: S.settingsU },
+      uploaded: [...C.uploaded]
+    };
+    const r = await api('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
+    if (r.status === 429) { C.monthLimit = true; setCloudStatus('Límite del mes alcanzado'); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const res = await r.json();
+    C.usage = res.usage || C.usage;
+    // Las subidas que la nube ya tiene apuntadas dejan de enviarse
+    for (const id of [...C.uploaded]) { const sp = res.state.photos && res.state.photos[id]; if (!sp || sp.b) C.uploaded.delete(id); }
+    metaSet('cloudUploaded', [...C.uploaded]).catch(() => {});
+    await applyRemote(res.state);
+    C.lastPush = started - 2000; C.lastSync = Date.now(); C.error = '';
+    await metaSet('cloudLastPush', C.lastPush); await metaSet('cloudLastSync', C.lastSync);
+    setCloudStatus('');
+    uploadLoop();
+  } catch (e) {
+    console.warn('sync', e);
+    setCloudStatus(navigator.onLine ? 'No se pudo conectar con la nube' : 'Sin conexión');
+  } finally {
+    C.busy = false;
+    if (C.again) { C.again = false; scheduleSync(1500); }
+    updateCloudUI();
+  }
+}
+function cloudFail(msg) { C.error = msg; setCloudStatus(msg); updateCloudUI(); }
+
+/* Unir el estado de la nube con el de este dispositivo */
+async function applyRemote(st) {
+  if (!st) return;
+  let changed = false;
+  for (const [id, ts] of Object.entries(st.tombP || {})) if (ts > (S.tombP[id] || 0)) S.tombP[id] = ts;
+  for (const [id, ts] of Object.entries(st.tombF || {})) if (ts > (S.tombF[id] || 0)) S.tombF[id] = ts;
+
+  // Carpetas
+  const putF = [];
+  for (const r of Object.values(st.folders || {})) {
+    if ((S.tombF[r.id] || 0) >= (r.u || 0)) continue;
+    const l = S.folderById.get(r.id);
+    if (!l) { const f = { ...r }; S.folders.push(f); putF.push(f); }
+    else if ((r.u || 0) > (l.u || 0)) { Object.assign(l, r); putF.push(l); }
+  }
+  const goneF = S.folders.filter(f => (S.tombF[f.id] || 0) >= (f.u || 0)).map(f => f.id);
+  if (goneF.length) {
+    for (const id of goneF) await delFolderDB(id, false);
+    S.folders = S.folders.filter(f => !goneF.includes(f.id));
+    S.filters.show = S.filters.show.filter(x => !goneF.includes(x)); saveFilters();
+  }
+  if (putF.length) await putFolders(putF, false);
+  if (putF.length || goneF.length) { indexFolders(); changed = true; }
+
+  // Fotos
+  const putP = [], adopt = [];
+  for (const r of Object.values(st.photos || {})) {
+    if ((S.tombP[r.i] || 0) >= (r.u || 0)) continue;
+    const l = S.byId.get(r.i);
+    if (!l) {
+      const p = decP(r);
+      // ¿La misma foto importada aquí con otro identificador y aún sin subir? Se adopta la de la nube.
+      const twin = S.keys.has(p.key) ? S.photos.find(x => x.key === p.key && x.id !== p.id && !x.b) : null;
+      if (twin) adopt.push([twin, p]);
+      S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key); putP.push(p);
+    } else {
+      let ch = false;
+      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u }); ch = true; }
+      if (r.b && !l.b) { l.b = true; ch = true; }
+      if (ch) putP.push(l);
+    }
+  }
+  for (const [twin, p] of adopt) {
+    const [th, o] = await Promise.all([getThumb(twin.id), getOriginal(twin.id)]);
+    const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
+    if (th) t.objectStore('thumbs').put(th, p.id);
+    if (o) t.objectStore('originals').put(o, p.id);
+    ['photos', 'thumbs', 'originals'].forEach(s => t.objectStore(s).delete(twin.id));
+    await txDone(t);
+    S.photos = S.photos.filter(x => x.id !== twin.id); S.byId.delete(twin.id);
+  }
+  const goneP = S.photos.filter(p => (S.tombP[p.id] || 0) >= (p.u || 0)).map(p => p.id);
+  if (goneP.length) {
+    const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
+    goneP.forEach(id => ['photos', 'thumbs', 'originals'].forEach(s => t.objectStore(s).delete(id)));
+    await txDone(t);
+    const set = new Set(goneP);
+    S.photos.forEach(p => { if (set.has(p.id)) S.keys.delete(p.key); });
+    S.photos = S.photos.filter(p => !set.has(p.id)); goneP.forEach(id => S.byId.delete(id));
+  }
+  if (putP.length) await putPhotos(putP, false);
+  if (putP.length || goneP.length || adopt.length) { sortPhotos(); changed = true; }
+
+  // Borradas recordadas y ajustes
+  if ((st.forgetAt || 0) > S.forgetAt) { S.deletedKeys = new Set(st.deleted || []); S.forgetAt = st.forgetAt; metaSet('forgetAt', S.forgetAt); }
+  else (st.deleted || []).forEach(k => S.deletedKeys.add(k));
+  saveDeleted();
+  if (st.settings && (st.settings.u || 0) > S.settingsU) {
+    S.settingsU = st.settings.u; S.activeLimit = clamp(parseInt(st.settings.activeLimit, 10) || DEFAULT_LIMIT, 1, 20);
+    metaSet('settingsU', S.settingsU); metaSet('activeLimit', S.activeLimit);
+  }
+  saveTombs();
+  if (changed) { markAllDirty(); if ($('#viewer').hidden && $('#sheet').hidden) rerenderCurrent(true); updateCounter(); }
+}
+
+/* Subir las fotos que aún no están en la nube, de una en una */
+async function uploadLoop() {
+  if (C.uploading || !cloudOn() || C.full || C.monthLimit) return;
+  C.uploading = true;
+  try {
+    const skip = new Set();
+    for (;;) {
+      const q = S.photos.filter(p => !p.b && !C.uploaded.has(p.id) && !skip.has(p.id));
+      C.upLeft = q.length; updateCloudUI();
+      if (!q.length) break;
+      for (const p of q) {
+        if (!navigator.onLine || !cloudOn()) return;
+        if (!S.byId.has(p.id) || p.b) continue;
+        const [th, o] = await Promise.all([getThumb(p.id), getOriginal(p.id)]);
+        if (!th || !o) { skip.add(p.id); continue; }
+        for (const [k, blob] of [['t', th], ['o', o]]) {
+          const r = await api(`/b/${k}/${p.id}`, { method: 'PUT', headers: { 'Content-Type': blob.type || (k === 't' ? 'image/jpeg' : 'application/octet-stream') }, body: blob });
+          if (r.status === 507) {
+            C.full = true; try { C.usage = await r.json(); } catch (e) {}
+            toast('La nube ha llegado a 9 GB: no se suben más fotos'); return;
+          }
+          if (r.status === 429) { C.monthLimit = true; return; }
+          if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
+          if (!r.ok) throw new Error('subida ' + r.status);
+          try { const j = await r.json(); if (j.bytes != null) C.usage = { bytes: j.bytes, limit: j.limit }; } catch (e) {}
+        }
+        p.b = true; C.uploaded.add(p.id);
+        await putPhotos([p], false);
+        C.upLeft--; updateCloudUI();
+        if (C.uploaded.size % 20 === 0) { metaSet('cloudUploaded', [...C.uploaded]).catch(() => {}); scheduleSync(300); }
+      }
+    }
+  } catch (e) { console.warn('subida', e); setCloudStatus('Subida interrumpida; se reintentará'); }
+  finally {
+    C.uploading = false;
+    metaSet('cloudUploaded', [...C.uploaded]).catch(() => {});
+    if (C.uploaded.size) scheduleSync(800);
+    updateCloudUI();
+  }
+}
+
+/* Descargas desde la nube: miniaturas (hasta 4 a la vez) y originales */
+const fetchQ = []; let fetchN = 0; const fetching = new Map();
+async function cloudGet(kind, id) {
+  if (!cloudOn()) return null;
+  try { const r = await api(`/b/${kind}/${id}`); if (!r.ok) return null; return await r.blob(); } catch (e) { return null; }
+}
+function cloudThumb(id) {
+  if (fetching.has(id)) return fetching.get(id);
+  const pr = new Promise(res => { fetchQ.push({ id, res }); pumpFetch(); });
+  fetching.set(id, pr); pr.finally(() => fetching.delete(id));
+  return pr;
+}
+function pumpFetch() {
+  while (fetchN < 4 && fetchQ.length) {
+    const { id, res } = fetchQ.shift(); fetchN++;
+    cloudGet('t', id).then(async b => { if (b) { try { await idbPut('thumbs', b, id); } catch (e) {} } res(b); })
+      .catch(() => res(null)).finally(() => { fetchN--; pumpFetch(); });
+  }
+}
+async function getThumbAny(id) { const b = await getThumb(id); if (b) return b; const p = S.byId.get(id); return p && p.b ? cloudThumb(id) : null; }
+async function getOriginalAny(id) {
+  const b = await getOriginal(id); if (b) return b;
+  const p = S.byId.get(id); if (!p || !p.b) return null;
+  const o = await cloudGet('o', id);
+  if (o) { try { await idbPut('originals', o, id); } catch (e) {} }
+  return o;
+}
+
+/* Conectar con una contraseña */
+async function connectCloud() {
+  const key = $('#cloud-key').value.trim();
+  if (!key) { $('#cloud-key').focus(); return; }
+  $('#cloud-connect').disabled = true; $('#cloud-msg').textContent = 'Comprobando…';
+  try {
+    const r = await fetch(WORKER_URL + '/usage', { headers: { Authorization: 'Bearer ' + key } });
+    if (r.status === 401) { $('#cloud-msg').textContent = 'Contraseña incorrecta.'; return; }
+    if (!r.ok) { $('#cloud-msg').textContent = `La nube respondió con un error (${r.status}). ¿Está desplegado el Worker?`; return; }
+    C.usage = await r.json();
+    C.key = key; C.error = ''; C.full = false; C.monthLimit = false;
+    try { localStorage.setItem('mi_sync_key', key); } catch (e) {}
+    $('#cloud-key').value = ''; $('#cloud-msg').textContent = '';
+    updateCloudUI();
+    toast('Nube conectada');
+    runSync({ manual: true });
+  } catch (e) {
+    $('#cloud-msg').textContent = 'No se pudo llegar a la nube. Revisa la conexión o que el Worker esté desplegado.';
+  } finally { $('#cloud-connect').disabled = false; }
+}
+
+function setCloudStatus(s) { C.status = s; updateCloudUI(); }
+function cloudShort() {
+  if (!cloudOn()) return '';
+  if (C.error) return 'nube: error';
+  if (C.full) return 'nube llena';
+  if (C.upLeft > 0) return `subiendo ${C.upLeft.toLocaleString('es-ES')}`;
+  if (C.busy) return 'sincronizando';
+  return C.lastSync ? 'sincronizado' : '';
+}
+function updateCloudUI() {
+  const fv = $('#feed-ver'); if (fv) { const s = cloudShort(); fv.textContent = VERSION + (s ? ' · ' + s : ''); }
+  const on = cloudOn();
+  const offEl = $('#cloud-off'), onEl = $('#cloud-on'); if (!offEl) return;
+  offEl.hidden = on; onEl.hidden = !on;
+  if (!on) return;
+  const u = C.usage;
+  const ago = C.lastSync ? fmtAgo(C.lastSync) : 'nunca';
+  $('#cloud-stats').innerHTML =
+    `<span>Estado</span><b>${esc(C.status || (C.error ? C.error : 'Conectada'))}</b>` +
+    `<span>Última sincronización</span><b>${ago}</b>` +
+    `<span>Espacio usado</span><b>${u ? `${fmtBytes(u.bytes)} de ${fmtBytes(u.limit)}` : '—'}</b>` +
+    `<span>Por subir</span><b>${(C.upLeft || S.photos.filter(p => !p.b).length).toLocaleString('es-ES')}</b>` +
+    (C.full ? `<span>Aviso</span><b>Nube llena (tope de 9 GB)</b>` : '') +
+    (C.monthLimit ? `<span>Aviso</span><b>Límite de escrituras del mes</b>` : '');
+}
+function fmtAgo(ts) {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 60) return 'hace un momento';
+  if (s < 3600) return `hace ${Math.round(s / 60)} min`;
+  if (s < 86400) return `hace ${Math.round(s / 3600)} h`;
+  return fmtDate(ts);
+}
+
+/* Elegir qué importar: archivos sueltos o una carpeta con subcarpetas */
+function openImportChoice() {
+  const { panel, close } = openSheet(`<h3 class="sh-title">Importar</h3>
+    <div class="act-grid labeled" style="--n:2">
+      <button class="act-btn" data-imp="files">${icon('file')}<span>Archivos</span></button>
+      <button class="act-btn" data-imp="folder">${icon('folder')}<span>Carpeta entera</span></button>
+    </div>
+    <p class="muted small-text">Carpeta entera importa todas las fotos y vídeos de la carpeta y de sus subcarpetas.</p>`);
+  panel.onclick = e => {
+    const b = e.target.closest('[data-imp]'); if (!b) return;
+    close();
+    $(b.dataset.imp === 'folder' ? '#file-folder' : '#file-photos').click();
+  };
 }
 
 /* =========================================================
@@ -1535,6 +1933,20 @@ async function init() {
   S.snoozeUntil = await metaGet('snoozeUntil', 0);
   S.size = await metaGet('size', 0);
   S.activeLimit = await metaGet('activeLimit', DEFAULT_LIMIT);
+  S.tombP = await metaGet('tombP', {}) || {};
+  S.tombF = await metaGet('tombF', {}) || {};
+  S.forgetAt = await metaGet('forgetAt', 0);
+  S.settingsU = await metaGet('settingsU', 0);
+  C.lastPush = await metaGet('cloudLastPush', 0);
+  C.lastSync = await metaGet('cloudLastSync', 0);
+  C.uploaded = new Set(await metaGet('cloudUploaded', []));
+  loadCloud();
+  // Fotos y carpetas de versiones anteriores: sin hora de cambio
+  const oldP = S.photos.filter(p => !p.u), oldF = S.folders.filter(f => !f.u);
+  oldP.forEach(p => { p.u = p.addedAt || 1; if (p.b === undefined) p.b = false; });
+  oldF.forEach(f => { f.u = f.createdAt || 1; });
+  if (oldP.length) await putPhotos(oldP, false);
+  if (oldF.length) await putFolders(oldF, false);
   S.firstUse = await metaGet('firstUse', 0);
   if (!S.firstUse) { S.firstUse = Date.now(); await metaSet('firstUse', S.firstUse); }
 
@@ -1550,6 +1962,8 @@ async function init() {
   $('#splash').classList.add('out');
   setTimeout(() => { $('#splash').hidden = true; }, 400);
   registerSW();
+  updateCloudUI();
+  scheduleSync(1200);
   setTimeout(() => startTour(false), 450);
 }
 

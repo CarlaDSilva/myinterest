@@ -1,14 +1,14 @@
-/* MyInterest — paleta "Helado de frutos rojos" (modo oscuro siempre) */
+/* MyInterest — paleta "Niebla de mar" (modo oscuro siempre) */
 :root {
-  --bg: #151014;
-  --bar-bg: rgba(21, 16, 20, .88);
-  --surface: #20181f;
-  --surface2: #2d222b;
-  --text: #f6ecef;
-  --muted: #b4a1aa;
-  --line: #3b2d37;
-  --accent: #e88fae;
-  --accent-ink: #26101b;
+  --bg: #0f1416;
+  --bar-bg: rgba(15, 20, 22, .88);
+  --surface: #182024;
+  --surface2: #222c31;
+  --text: #e9f0f1;
+  --muted: #9aabb0;
+  --line: #2b373c;
+  --accent: #8fd0c8;
+  --accent-ink: #0d1f1d;
   --danger: #f0ad7a;
   --shadow: 0 8px 30px rgba(0, 0, 0, .55);
   --gap: 8px;
@@ -394,3 +394,17 @@ main {
 .sheet-panel { bottom: var(--kb); transition: transform .22s ease, bottom .15s ease; }
 body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 24px; padding-bottom: 12px; }
 .frow.home { background: transparent; border: 2px dashed var(--line); }
+
+/* Vídeos */
+.tile .vb {
+  position: absolute; left: 8px; top: 8px; width: 32px; height: 32px; border-radius: 50%;
+  background: rgba(0,0,0,.62); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 16px;
+}
+.tile .vb .ic { fill: currentColor; }
+.tile.inf .vb { left: 12px; top: 12px; }
+#v-vid { max-width: 100%; max-height: 100%; background: #000; }
+.v-loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; background: rgba(0,0,0,.6); padding: 10px 16px; border-radius: 12px; font-size: 17px; }
+/* Botones con texto debajo (elegir importación) */
+.act-grid.labeled .act-btn { min-height: 96px; }
+.act-grid.labeled .act-btn span { font-size: 17px; }
+#cloud-card .inp { margin-bottom: 8px; }

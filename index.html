@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
 <title>MyInterest</title>
-<meta name="theme-color" content="#151014">
+<meta name="theme-color" content="#0f1416">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MyInterest">
@@ -103,6 +103,22 @@
       <div class="muted ver" id="set-version"></div>
     </header>
     <div class="pad settings">
+      <div class="card" id="cloud-card">
+        <h2 class="card-title">Nube</h2>
+        <div id="cloud-off">
+          <p class="muted">Sincroniza fotos, vídeos, carpetas y notas entre iPhone, iPad y ordenador. Escribe la contraseña de sincronización: la misma que guardaste en GitHub como <b>SYNC_KEY</b>.</p>
+          <input class="inp" id="cloud-key" type="password" autocomplete="current-password" placeholder="Contraseña de la nube">
+          <p class="muted small-text" id="cloud-msg"></p>
+          <button class="btn primary" id="cloud-connect"><span data-i="cloud"></span> Conectar</button>
+        </div>
+        <div id="cloud-on" hidden>
+          <div class="stats" id="cloud-stats"></div>
+          <div class="btn-row" style="margin-top:12px">
+            <button class="btn primary" id="cloud-sync"><span data-i="sync"></span> Sincronizar</button>
+            <button class="btn" id="cloud-disconnect">Desconectar</button>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <h2 class="card-title">Copia de seguridad</h2>
         <p class="muted" id="set-last-export"></p>
@@ -145,7 +161,7 @@
       </div>
       <div class="card">
         <h2 class="card-title">Cómo funciona</h2>
-        <p class="muted how">Todo se guarda solo en este iPhone, en una base de datos del navegador llamada IndexedDB. No hay servidor ni cuenta: nadie más ve tus fotos. Al importar se guarda el original y una miniatura pequeña para que el feed vaya fluido. Borrar en la app nunca toca tus archivos originales. La copia de seguridad (Exportar) guarda carpetas, notas, colores, estados y qué foto va en cada carpeta, pero no las fotos en sí.</p>
+        <p class="muted how">Todo se guarda solo en este iPhone, en una base de datos del navegador llamada IndexedDB. No hay servidor ni cuenta: nadie más ve tus fotos. Al importar se guarda el original y una miniatura pequeña para que el feed vaya fluido. Borrar en la app nunca toca tus archivos originales. La copia de seguridad (Exportar) guarda carpetas, notas, colores, estados y qué foto va en cada carpeta, pero no las fotos en sí. Si conectas la nube, todo (también las fotos y los vídeos) se guarda además en tu almacenamiento R2 de Cloudflare, a través de tu propio Worker. El Worker se niega a pasar de 9 GB, así que nunca sale del plan gratis.</p>
       </div>
     </div>
   </section>
@@ -158,13 +174,14 @@
   <button data-tab="settings" aria-label="Ajustes"><span data-i="sliders"></span></button>
 </nav>
 
-<input type="file" id="file-photos" accept="image/*" multiple hidden>
+<input type="file" id="file-photos" accept="image/*,video/*" multiple hidden>
+<input type="file" id="file-folder" webkitdirectory multiple hidden>
 <input type="file" id="file-backup" accept=".json,application/json" hidden>
 <datalist id="sug-words"></datalist>
 
 <!-- Visor a pantalla completa -->
 <div id="viewer" hidden>
-  <div id="v-stage"><img id="v-img" alt="" draggable="false"></div>
+  <div id="v-stage"><img id="v-img" alt="" draggable="false"><video id="v-vid" playsinline controls preload="metadata" hidden></video><div id="v-loading" class="v-loading" hidden>Cargando vídeo…</div></div>
   <div class="v-top">
     <button id="v-close" class="icon-btn ghost light" aria-label="Cerrar"><span data-i="x"></span></button>
     <span id="v-count"></span>
