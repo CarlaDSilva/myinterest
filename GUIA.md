@@ -1,4 +1,4 @@
-# MyInterest 1.6 · Helado de frutos rojos — Guía
+# MyInterest 1.7 · Helado de frutos rojos — Guía
 
 ## 1. Los archivos
 
