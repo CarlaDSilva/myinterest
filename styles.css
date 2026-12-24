@@ -1,14 +1,14 @@
-/* MyInterest — paleta "Niebla de mar" (modo oscuro siempre) */
+/* MyInterest — paleta "Helado de frutos rojos" (modo oscuro siempre) */
 :root {
-  --bg: #0f1416;
-  --bar-bg: rgba(15, 20, 22, .88);
-  --surface: #182024;
-  --surface2: #222c31;
-  --text: #e9f0f1;
-  --muted: #9aabb0;
-  --line: #2b373c;
-  --accent: #8fd0c8;
-  --accent-ink: #0d1f1d;
+  --bg: #151014;
+  --bar-bg: rgba(21, 16, 20, .88);
+  --surface: #20181f;
+  --surface2: #2d222b;
+  --text: #f6ecef;
+  --muted: #b4a1aa;
+  --line: #3b2d37;
+  --accent: #e88fae;
+  --accent-ink: #26101b;
   --danger: #f0ad7a;
   --shadow: 0 8px 30px rgba(0, 0, 0, .55);
   --gap: 8px;

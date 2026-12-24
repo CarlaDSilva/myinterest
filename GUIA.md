@@ -1,11 +1,11 @@
-# MyInterest 1.5 · Niebla de mar — Guía
+# MyInterest 1.6 · Helado de frutos rojos — Guía
 
 ## 1. Los archivos
 
 | Archivo | Para qué sirve |
 |---|---|
 | `index.html` | La estructura de la app: pantallas, botones, menús. Es lo que abre Safari. |
-| `styles.css` | El aspecto: colores (paleta Niebla de mar), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
+| `styles.css` | El aspecto: colores (paleta Helado de frutos rojos), tamaños, columnas, modo oscuro siempre, zonas seguras del iPhone. |
 | `app.js` | Todo lo que hace la app: importar, miniaturas, feed, pulsación larga, carpetas, filtros, Hechos, copia de seguridad, visor con zoom, tutorial. |
 | `sw.js` | El *service worker* (*trabajador de servicio*): un script que guarda los archivos de la app en el iPhone para que abra sin conexión y se actualice sola cuando subes una versión nueva. |
 | `manifest.webmanifest` | El *manifest* (*manifiesto*): nombre, icono y colores que usa iOS al instalarla en la pantalla de inicio. |
