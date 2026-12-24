@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.8 · Helado de frutos rojos';
+const VERSION = '1.9 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -693,6 +693,7 @@ async function deletePhotos(ids) {
   ids.forEach(id => { const p = S.byId.get(id); if (p) { S.keys.delete(p.key); S.deletedKeys.add(p.key); } });
   S.photos = S.photos.filter(p => !set.has(p.id));
   const now = Date.now(); ids.forEach(id => { S.tombP[id] = now; });
+  if (typeof C !== 'undefined') { ids.forEach(id => C.blobMine.add(id)); metaSet('cloudBlobMine', [...C.blobMine]).catch(() => {}); }
   await saveDeleted(); saveTombs(); scheduleSync();
 }
 async function doDelete(id) {
@@ -1614,7 +1615,7 @@ function bindUI() {
    4. El Worker se niega a pasar de 9 GB: nunca se sale del plan gratis.
    ========================================================= */
 const WORKER_URL = (() => { try { return localStorage.getItem('mi_worker_url') || 'https://myinterest.carlita.workers.dev'; } catch (e) { return 'https://myinterest.carlita.workers.dev'; } })();
-const C = { lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
+const C = { cursor: '', legacyDone: false, blobGone: new Set(), blobMine: new Set(), sentUploaded: null, lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
   uploaded: new Set(), full: false, monthLimit: false, usage: null, status: '', upLeft: 0, error: '' };
 const cloudOn = () => !!C.key;
 function loadCloud() { try { C.key = localStorage.getItem('mi_sync_key') || ''; } catch (e) { C.key = ''; } }
@@ -1637,6 +1638,10 @@ function decP(r) {
 }
 const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0 });
 
+/* Sincronizar (v2): 1) enviar cambios  2) recibir cambios  3) de vez en cuando, subir una foto fija */
+const PUSH_CHUNK = 700;      // fotos por envío
+const COMPACT_AT = 25;       // con tantos envíos acumulados, se sube una foto fija
+async function readJSON(r) { return JSON.parse(await r.text()); }
 async function runSync(opts = {}) {
   if (!cloudOn()) return;
   if (!navigator.onLine) { setCloudStatus('Sin conexión'); return; }
@@ -1644,26 +1649,64 @@ async function runSync(opts = {}) {
   C.busy = true; setCloudStatus('Sincronizando…');
   try {
     const started = Date.now();
-    const body = {
-      photos: S.photos.filter(p => (p.u || 0) > C.lastPush).map(encP),
-      folders: S.folders.filter(f => (f.u || 0) > C.lastPush).map(encF),
-      tombP: S.tombP, tombF: S.tombF,
-      deleted: [...S.deletedKeys], forgetAt: S.forgetAt,
-      settings: { activeLimit: S.activeLimit, u: S.settingsU },
-      uploaded: [...C.uploaded]
-    };
-    const r = await api('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
-    if (r.status === 429) { C.monthLimit = true; setCloudStatus('Límite del mes alcanzado'); return; }
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const res = await r.json();
-    C.usage = res.usage || C.usage;
-    // Las subidas que la nube ya tiene apuntadas dejan de enviarse
-    for (const id of [...C.uploaded]) { const sp = res.state.photos && res.state.photos[id]; if (!sp || sp.b) C.uploaded.delete(id); }
-    metaSet('cloudUploaded', [...C.uploaded]).catch(() => {});
-    await applyRemote(res.state);
-    C.lastPush = started - 2000; C.lastSync = Date.now(); C.error = '';
-    await metaSet('cloudLastPush', C.lastPush); await metaSet('cloudLastSync', C.lastSync);
+    // 1) Enviar lo que ha cambiado aquí
+    const since = C.lastPush;
+    const photos = S.photos.filter(p => (p.u || 0) > since).map(encP);
+    const folders = S.folders.filter(f => (f.u || 0) > since).map(encF);
+    const tombP = Object.fromEntries(Object.entries(S.tombP).filter(([, t]) => t > since));
+    const tombF = Object.fromEntries(Object.entries(S.tombF).filter(([, t]) => t > since));
+    const settingsChanged = S.settingsU > since, forgetChanged = S.forgetAt > since;
+    const anything = photos.length || folders.length || Object.keys(tombP).length || Object.keys(tombF).length || settingsChanged || forgetChanged || C.uploaded.size;
+    if (anything) {
+      const chunks = [];
+      for (let i = 0; i < Math.max(1, photos.length); i += PUSH_CHUNK) chunks.push(photos.slice(i, i + PUSH_CHUNK));
+      for (let c = 0; c < chunks.length; c++) {
+        const first = c === 0;
+        const body = { v: 2, photos: chunks[c] };
+        if (first) Object.assign(body, {
+          folders, tombP, tombF,
+          deleted: [...S.deletedKeys], forgetAt: S.forgetAt,
+          settings: { activeLimit: S.activeLimit, u: S.settingsU },
+          uploaded: [...C.uploaded]
+        });
+        const r = await api('/push', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
+        if (r.status === 429) { C.monthLimit = true; setCloudStatus('Límite del mes alcanzado'); return; }
+        if (!r.ok) throw new Error('push ' + r.status);
+        const res = await readJSON(r); if (res.usage) C.usage = res.usage;
+        if (first) { C.sentUploaded = new Set(C.uploaded); }
+      }
+      // Las subidas ya comunicadas dejan de enviarse
+      for (const id of C.sentUploaded || []) C.uploaded.delete(id);
+      C.sentUploaded = null;
+      metaSet('cloudUploaded', [...C.uploaded]).catch(() => {});
+      C.lastPush = started - 2000; await metaSet('cloudLastPush', C.lastPush);
+    }
+
+    // 2) Recibir los cambios de los demás dispositivos
+    let meta = null;
+    for (let guard = 0; guard < 200; guard++) {
+      const r = await api('/pull?after=' + encodeURIComponent(C.cursor || ''));
+      if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
+      if (!r.ok) throw new Error('pull ' + r.status);
+      const res = await readJSON(r); meta = res.meta;
+      if (meta.usage) C.usage = meta.usage;
+      // Si este dispositivo se quedó atrás de la foto fija, primero la foto fija
+      if (meta.snap && (C.cursor || '') < meta.snap) { await loadSnapshot(); continue; }
+      if (!C.cursor && !meta.snap && !C.legacyDone) { await loadLegacy(); }
+      for (const d of res.deltas) await applyRemote(d);
+      if (meta.last && meta.last !== C.cursor) { C.cursor = meta.last; await metaSet('cloudCursor', C.cursor); }
+      if (!meta.more) break;
+    }
+
+    // 3) Foto fija para que no se acumulen envíos
+    if (meta && (meta.total >= COMPACT_AT || (!meta.snap && meta.total > 0)) && C.cursor) await uploadSnapshot();
+
+    // 4) Borrar de la nube los archivos de fotos borradas hace más de 30 s (da tiempo a deshacer)
+    await flushBlobDeletes();
+
+    C.lastSync = Date.now(); C.error = '';
+    await metaSet('cloudLastSync', C.lastSync);
     setCloudStatus('');
     uploadLoop();
   } catch (e) {
@@ -1674,6 +1717,36 @@ async function runSync(opts = {}) {
     if (C.again) { C.again = false; scheduleSync(1500); }
     updateCloudUI();
   }
+}
+function buildSnapshot() {
+  return { v: 2, photos: S.photos.map(encP), folders: S.folders.map(encF), tombP: S.tombP, tombF: S.tombF,
+    deleted: [...S.deletedKeys], forgetAt: S.forgetAt, settings: { activeLimit: S.activeLimit, u: S.settingsU } };
+}
+async function uploadSnapshot() {
+  try {
+    const r = await api('/snap?cursor=' + encodeURIComponent(C.cursor), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildSnapshot()) });
+    if (!r.ok && r.status !== 409) console.warn('snap', r.status);
+  } catch (e) { console.warn('snap', e); }
+}
+async function loadSnapshot() {
+  const r = await api('/snap'); if (!r.ok) return;
+  const cur = r.headers.get('X-Cursor') || '';
+  await applyRemote(await readJSON(r));
+  if (cur) { C.cursor = cur; await metaSet('cloudCursor', C.cursor); }
+}
+async function loadLegacy() {
+  C.legacyDone = true; await metaSet('cloudLegacyDone', true);
+  try { const r = await api('/legacy'); if (r.ok) await applyRemote(await readJSON(r)); } catch (e) {}
+}
+async function flushBlobDeletes() {
+  const now = Date.now();
+  for (const [id, ts] of Object.entries(S.tombP)) {
+    if (now - ts < 30000 || C.blobGone.has(id) || S.byId.has(id)) continue;
+    if (!C.blobMine.has(id)) continue;              // solo borra quien borró
+    try { const r = await api('/b/' + id, { method: 'DELETE' }); if (r.ok) { const jj = await readJSON(r); C.usage = { bytes: jj.bytes, limit: jj.limit }; C.blobGone.add(id); C.blobMine.delete(id); } } catch (e) { break; }
+  }
+  metaSet('cloudBlobGone', [...C.blobGone].slice(-5000)).catch(() => {});
+  metaSet('cloudBlobMine', [...C.blobMine]).catch(() => {});
 }
 function cloudFail(msg) { C.error = msg; setCloudStatus(msg); updateCloudUI(); }
 
@@ -1740,6 +1813,10 @@ async function applyRemote(st) {
   if (putP.length) await putPhotos(putP, false);
   if (putP.length || goneP.length || adopt.length) { sortPhotos(); changed = true; }
 
+  // Archivos que otro dispositivo ya ha subido
+  const upList = (st.uploaded || []).filter(id => { const l = S.byId.get(id); return l && !l.b; });
+  if (upList.length) { const lp = upList.map(id => { const l = S.byId.get(id); l.b = true; return l; }); await putPhotos(lp, false); changed = true; }
+
   // Borradas recordadas y ajustes
   if ((st.forgetAt || 0) > S.forgetAt) { S.deletedKeys = new Set(st.deleted || []); S.forgetAt = st.forgetAt; metaSet('forgetAt', S.forgetAt); }
   else (st.deleted || []).forEach(k => S.deletedKeys.add(k));
@@ -1800,7 +1877,7 @@ async function uploadLoop() {
    La copia de este dispositivo no se toca; solo se aligera la que va a la nube. */
 const LIGHT_MAX = 2560, LIGHT_Q = 0.85, LIGHT_MIN_BYTES = 1.2 * 1024 * 1024;
 async function lighten(blob, p) {
-  if (p.kind === 'video') return blob;
+  if (p.kind === 'video' || /gif/i.test(blob.type || p.type || '') || /\.gif$/i.test(p.name || '')) return blob;
   if (blob.size < LIGHT_MIN_BYTES && Math.max(p.w || 0, p.h || 0) <= LIGHT_MAX) return blob;
   let d;
   try {
@@ -1968,6 +2045,12 @@ async function init() {
   S.forgetAt = await metaGet('forgetAt', 0);
   S.settingsU = await metaGet('settingsU', 0);
   C.lastPush = await metaGet('cloudLastPush', 0);
+  C.cursor = await metaGet('cloudCursor', '');
+  C.legacyDone = await metaGet('cloudLegacyDone', false);
+  C.blobGone = new Set(await metaGet('cloudBlobGone', []));
+  C.blobMine = new Set(await metaGet('cloudBlobMine', []));
+  // Paso a la sincronización v2: se reenvía todo una vez
+  if ((await metaGet('syncV', 1)) < 2) { C.lastPush = 0; C.cursor = ''; await metaSet('cloudLastPush', 0); await metaSet('cloudCursor', ''); await metaSet('syncV', 2); }
   C.lastSync = await metaGet('cloudLastSync', 0);
   C.uploaded = new Set(await metaGet('cloudUploaded', []));
   loadCloud();

@@ -1,18 +1,23 @@
 /* =========================================================
-   MyInterest — Worker de sincronización (sintaxis service worker)
-   Guarda en R2:
-     sys/state.json   → carpetas, datos de cada foto, borrados, ajustes
-     sys/usage.json   → cuenta de bytes guardados y escrituras del mes
-     b/t/<id>         → miniatura
-     b/o/<id>         → original
-   Límites para no salir NUNCA del plan gratis de R2
-   (10 GB-mes y 1 millón de operaciones de clase A al mes):
+   MyInterest — Worker de sincronización v2 (sintaxis service worker)
+   El Worker NO lee ni une la lista de fotos (eso gastaría demasiado
+   procesador con miles de fotos). Solo guarda y entrega trozos:
+     sys/d/<hora>-<azar>  → "cambios": lo que manda cada dispositivo
+     sys/snap.json        → "foto fija": el estado completo, que sube
+                            un dispositivo de vez en cuando para que
+                            no se acumulen cambios
+     sys/usage.json       → bytes guardados y escrituras del mes
+     b/t/<id>, b/o/<id>   → miniatura y original
+   Toda la unión (gana el cambio más reciente) la hace la app.
+   Límites para no salir NUNCA del plan gratis de R2:
    ========================================================= */
-const LIMIT_BYTES = 9 * 1024 ** 3;   // 9 GB: deja 1 GB de margen
+const LIMIT_BYTES = 9 * 1024 ** 3;   // 9 GB (gratis: 10 GB)
 const LIMIT_WRITES = 900000;          // escrituras al mes (gratis: 1.000.000)
-const RECOUNT_DAYS = 7;               // recontar el espacio real cada 7 días
+const MAX_PUSH = 6 * 1024 * 1024;     // tamaño máximo de un envío de cambios
+const PULL_BATCH = 40;                // cambios entregados por petición
+const RECOUNT_DAYS = 7;
 const ALLOWED_ORIGINS = ['https://carladsilva.github.io'];
-const VERSION = 'worker-1';
+const VERSION = 'worker-2';
 
 addEventListener('fetch', event => { event.respondWith(handle(event.request)); });
 
@@ -24,6 +29,7 @@ function cors(req) {
     'Access-Control-Allow-Origin': ok ? o : ALLOWED_ORIGINS[0],
     'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'X-Cursor',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin'
   };
@@ -31,78 +37,38 @@ function cors(req) {
 function json(req, data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors(req) } });
 }
+function raw(req, text, status = 200) {
+  return new Response(text, { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors(req) } });
+}
 function sameKey(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
 const monthKey = () => new Date().toISOString().slice(0, 7);
-const validId = id => /^[a-z0-9]{6,40}$/i.test(id || '');
+const validCursor = c => /^\d{15}-[a-z0-9]{6}$/.test(c || '');
 
-async function readJSON(key, def) {
-  const o = await BUCKET.get(key);
-  if (!o) return def;
-  try { return await o.json(); } catch (e) { return def; }
-}
 async function getUsage() {
-  const u = await readJSON('sys/usage.json', { bytes: 0, month: monthKey(), writes: 0, checkedAt: 0 });
+  const o = await BUCKET.get('sys/usage.json');
+  let u = { bytes: 0, month: monthKey(), writes: 0, checkedAt: 0 };
+  if (o) { try { u = await o.json(); } catch (e) {} }
   if (u.month !== monthKey()) { u.month = monthKey(); u.writes = 0; }
   return u;
 }
 async function saveUsage(u) { u.writes++; await BUCKET.put('sys/usage.json', JSON.stringify(u)); }
-
-/* Recuento real del espacio (por si la cuenta se desvía) */
 async function recount(u) {
   let bytes = 0, cursor;
   do {
     const r = await BUCKET.list({ prefix: 'b/', cursor, limit: 1000 });
     r.objects.forEach(o => { bytes += o.size; });
-    u.writes++;                      // un listado cuenta como operación de clase A
+    u.writes++;
     cursor = r.truncated ? r.cursor : undefined;
   } while (cursor);
   u.bytes = bytes; u.checkedAt = Date.now();
 }
-
-/* ---------- unión de estados (gana el cambio más reciente) ---------- */
-const EMPTY = () => ({ rev: 0, photos: {}, folders: {}, tombP: {}, tombF: {}, deleted: [], forgetAt: 0, settings: { u: 0 } });
-
-function merge(st, inc) {
-  const gone = [];
-  for (const [id, ts] of Object.entries(inc.tombP || {})) st.tombP[id] = Math.max(st.tombP[id] || 0, ts);
-  for (const [id, ts] of Object.entries(inc.tombF || {})) st.tombF[id] = Math.max(st.tombF[id] || 0, ts);
-  for (const r of inc.photos || []) {
-    if (!r || !validId(r.i)) continue;
-    const cur = st.photos[r.i];
-    if (!cur || (r.u || 0) > (cur.u || 0)) st.photos[r.i] = { ...r, b: (cur && cur.b) || r.b || 0 };
-    else if (r.b && !cur.b) cur.b = 1;
-  }
-  // Fotos cuyo archivo ya se ha subido (no cambia la fecha del último cambio)
-  for (const id of inc.uploaded || []) if (st.photos[id]) st.photos[id].b = 1;
-  for (const r of inc.folders || []) {
-    if (!r || !validId(r.id)) continue;
-    const cur = st.folders[r.id];
-    if (!cur || (r.u || 0) > (cur.u || 0)) st.folders[r.id] = r;
-  }
-  // Aplicar borrados: si el borrado es posterior al último cambio, la foto se va
-  for (const [id, ts] of Object.entries(st.tombP)) {
-    const p = st.photos[id];
-    if (p && (p.u || 0) <= ts) { delete st.photos[id]; gone.push(id); }
-    else if (p) delete st.tombP[id];          // se deshizo el borrado
-  }
-  for (const [id, ts] of Object.entries(st.tombF)) {
-    const f = st.folders[id];
-    if (f && (f.u || 0) <= ts) delete st.folders[id];
-    else if (f) delete st.tombF[id];
-  }
-  // Fotos borradas recordadas (para no volver a importarlas)
-  if ((inc.forgetAt || 0) > (st.forgetAt || 0)) { st.deleted = [...new Set(inc.deleted || [])]; st.forgetAt = inc.forgetAt; }
-  else st.deleted = [...new Set([...(st.deleted || []), ...(inc.deleted || [])])];
-  if (inc.settings && (inc.settings.u || 0) > (st.settings.u || 0)) st.settings = inc.settings;
-  // Limpiar marcas de borrado de más de 90 días
-  const old = Date.now() - 90 * 864e5;
-  for (const [id, ts] of Object.entries(st.tombP)) if (ts < old) delete st.tombP[id];
-  for (const [id, ts] of Object.entries(st.tombF)) if (ts < old) delete st.tombF[id];
-  return gone;
+async function snapCursor() {
+  const h = await BUCKET.head('sys/snap.json');
+  return (h && h.customMetadata && h.customMetadata.cursor) || '';
 }
 
 /* ---------- rutas ---------- */
@@ -119,32 +85,86 @@ async function handle(req) {
   if (!sameKey(auth, SYNC_KEY)) return json(req, { error: 'contraseña incorrecta' }, 401);
 
   try {
-    // Uso actual
     if (path === '/usage' && req.method === 'GET') {
       const u = await getUsage();
       return json(req, { bytes: u.bytes, limit: LIMIT_BYTES, writes: u.writes, writesLimit: LIMIT_WRITES });
     }
 
-    // Estado: el cliente manda sus cambios y recibe el estado unido
-    if (path === '/sync' && req.method === 'POST') {
+    // Enviar cambios: se guardan tal cual, sin leerlos
+    if (path === '/push' && req.method === 'POST') {
+      const len = parseInt(req.headers.get('Content-Length') || '0', 10);
+      if (!len) return json(req, { error: 'falta Content-Length' }, 411);
+      if (len > MAX_PUSH) return json(req, { error: 'demasiado grande' }, 413);
       const u = await getUsage();
       if (u.writes >= LIMIT_WRITES) return json(req, { error: 'limite-mes' }, 429);
-      const inc = await req.json();
-      const st = await readJSON('sys/state.json', EMPTY());
-      const gone = merge(st, inc);
-      st.rev = (st.rev || 0) + 1;
-      await BUCKET.put('sys/state.json', JSON.stringify(st));
+      const cursor = String(Date.now()).padStart(15, '0') + '-' + Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+      await BUCKET.put('sys/d/' + cursor, req.body);
       u.writes++;
-      // Borrar del almacenamiento las fotos eliminadas
-      for (const id of gone) {
-        for (const k of ['b/t/' + id, 'b/o/' + id]) {
-          const h = await BUCKET.head(k);
-          if (h) { await BUCKET.delete(k); u.bytes = Math.max(0, u.bytes - h.size); u.writes++; }
-        }
-      }
       if (Date.now() - (u.checkedAt || 0) > RECOUNT_DAYS * 864e5) await recount(u);
       await saveUsage(u);
-      return json(req, { state: st, usage: { bytes: u.bytes, limit: LIMIT_BYTES } });
+      return json(req, { cursor, usage: { bytes: u.bytes, limit: LIMIT_BYTES } });
+    }
+
+    // Recibir los cambios posteriores a "after"
+    if (path === '/pull' && req.method === 'GET') {
+      const after = url.searchParams.get('after') || '';
+      const snap = await snapCursor();
+      const list = await BUCKET.list({ prefix: 'sys/d/', limit: 1000 });
+      const keys = list.objects.map(o => o.key.slice(6)).filter(validCursor).sort();
+      const pending = keys.filter(k => k > after);
+      const batch = pending.slice(0, PULL_BATCH);
+      const texts = [];
+      for (const k of batch) { const o = await BUCKET.get('sys/d/' + k); if (o) texts.push(await o.text()); }
+      const u = await getUsage();
+      const meta = JSON.stringify({ last: batch.length ? batch[batch.length - 1] : after, more: pending.length > batch.length,
+        total: keys.length, snap, usage: { bytes: u.bytes, limit: LIMIT_BYTES } });
+      // La respuesta se monta pegando los textos, sin interpretarlos
+      return raw(req, '{"meta":' + meta + ',"deltas":[' + texts.join(',') + ']}');
+    }
+
+    // Foto fija del estado completo
+    if (path === '/snap' && req.method === 'GET') {
+      const o = await BUCKET.get('sys/snap.json');
+      if (!o) return json(req, { error: 'no existe' }, 404);
+      return new Response(o.body, { headers: { 'Content-Type': 'application/json; charset=utf-8',
+        'X-Cursor': (o.customMetadata && o.customMetadata.cursor) || '', ...cors(req) } });
+    }
+    if (path === '/snap' && req.method === 'PUT') {
+      const cursor = url.searchParams.get('cursor') || '';
+      if (!validCursor(cursor)) return json(req, { error: 'cursor no válido' }, 400);
+      const len = parseInt(req.headers.get('Content-Length') || '0', 10);
+      if (!len || len > 40 * 1024 * 1024) return json(req, { error: 'tamaño no válido' }, 413);
+      const u = await getUsage();
+      if (u.writes >= LIMIT_WRITES) return json(req, { error: 'limite-mes' }, 429);
+      const prev = await snapCursor();
+      if (prev && cursor < prev) return json(req, { error: 'foto fija más antigua que la actual' }, 409);
+      await BUCKET.put('sys/snap.json', req.body, { customMetadata: { cursor } });
+      u.writes++;
+      // Borrar los cambios que ya están dentro de la foto fija
+      const list = await BUCKET.list({ prefix: 'sys/d/', limit: 1000 });
+      const old = list.objects.map(o => o.key).filter(k => k.slice(6) <= cursor);
+      if (old.length) { await BUCKET.delete(old); u.writes++; }
+      await saveUsage(u);
+      return json(req, { ok: true, removed: old.length });
+    }
+
+    // Estado guardado por la versión 1 del Worker (para pasar los datos a la v2)
+    if (path === '/legacy' && req.method === 'GET') {
+      const o = await BUCKET.get('sys/state.json');
+      if (!o) return json(req, { error: 'no existe' }, 404);
+      return new Response(o.body, { headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors(req) } });
+    }
+
+    // Borrar los archivos de una foto: DELETE /b/<id>
+    const md = path.match(/^\/b\/([a-z0-9]{6,40})$/i);
+    if (md && req.method === 'DELETE') {
+      const u = await getUsage();
+      for (const k of ['b/t/' + md[1], 'b/o/' + md[1]]) {
+        const h = await BUCKET.head(k);
+        if (h) { await BUCKET.delete(k); u.bytes = Math.max(0, u.bytes - h.size); }
+      }
+      await saveUsage(u);
+      return json(req, { ok: true, bytes: u.bytes, limit: LIMIT_BYTES });
     }
 
     // Archivos: /b/t/<id> (miniatura) o /b/o/<id> (original)
@@ -155,7 +175,7 @@ async function handle(req) {
         const o = await BUCKET.get(key);
         if (!o) return json(req, { error: 'no existe' }, 404);
         return new Response(o.body, { headers: {
-          'Content-Type': o.httpMetadata && o.httpMetadata.contentType || 'application/octet-stream',
+          'Content-Type': (o.httpMetadata && o.httpMetadata.contentType) || 'application/octet-stream',
           'Cache-Control': 'private, max-age=31536000, immutable', ...cors(req) } });
       }
       if (req.method === 'PUT') {
@@ -174,6 +194,6 @@ async function handle(req) {
     }
     return json(req, { error: 'ruta desconocida' }, 404);
   } catch (e) {
-    return json(req, { error: String(e && e.message || e) }, 500);
+    return json(req, { error: String((e && e.message) || e) }, 500);
   }
 }
