@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.12 · Helado de frutos rojos';
+const VERSION = '1.13 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1989,6 +1989,8 @@ async function uploadLoop() {
       // Pendientes: sin subir, o vídeos que se subieron sin original y ahora sí se permiten
       const q = S.photos.filter(p => !skip.has(p.id) && (
         (!p.b && !C.uploaded.has(p.id)) || (p.nov && p.kind === 'video' && videoAllowed(p))));
+      // Primero todas las fotos; después los vídeos, de más ligero a más pesado
+      q.sort((x, y) => ((x.kind === 'video') - (y.kind === 'video')) || (x.kind === 'video' ? (x.size || 0) - (y.size || 0) : 0));
       C.upLeft = q.length; updateCloudUI();
       if (!q.length) break;
       for (const p of q) {
