@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.10 · Helado de frutos rojos';
+const VERSION = '1.11 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -142,7 +142,8 @@ const S = {
   size: 0,                 // + = fotos más grandes (menos columnas)
   activeLimit: DEFAULT_LIMIT,
   tombP: {}, tombF: {},    // borrados con su hora (para sincronizar)
-  forgetAt: 0, settingsU: 0
+  forgetAt: 0, settingsU: 0,
+  dayLimit: 50, hiddenOrigins: new Set(), day: null, daySet: null
 };
 const saveTombs = () => Promise.all([metaSet('tombP', S.tombP), metaSet('tombF', S.tombF)]).catch(() => {});
 
@@ -158,8 +159,47 @@ const saveFilters = () => metaSet('filters', S.filters);
 const saveDeleted = () => metaSet('deletedKeys', [...S.deletedKeys]);
 
 /* Qué fotos entran en cada vista */
+/* Tableros ocultos y lote diario
+   - Tablero oculto: sus fotos no salen en el feed (siguen en la app y en sus carpetas).
+   - Lote diario: el primer día que entras se apartan N fotos por decidir. Ese día solo ves
+     esas; al gestionarlas, se acaba. Al día siguiente sale un lote nuevo. */
+const isHidden = p => !!(p.origin && S.hiddenOrigins.has(p.origin));
+const todayStr2 = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function refreshBatch() {
+  const today = todayStr2();
+  if (!S.day || S.day.date !== today) {
+    if (S.day && S.day.handled && S.day.handled.length) {
+      S.lastDay = { date: S.day.date, handled: S.day.handled.length, shown: false };
+      metaSet('lastDay', S.lastDay).catch(() => {});
+    }
+    S.day = { date: today, ids: [], doneShown: false, unlimited: false, handled: [] };
+  }
+  if (!S.day.handled) S.day.handled = [];
+  if (!S.dayLimit || S.day.unlimited) { S.daySet = null; metaSet('dayBatch', S.day).catch(() => {}); return; }
+  // Fuera del lote: las que se han ocultado (si siguen por decidir) y las borradas
+  S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return p && !(isPending(p) && isHidden(p)); });
+  // Si sobran (bajaste el límite), se quitan primero las aún sin decidir del final
+  while (S.day.ids.length > S.dayLimit) {
+    const k = [...S.day.ids].reverse().findIndex(id => isPending(S.byId.get(id)));
+    if (k < 0) break;
+    S.day.ids.splice(S.day.ids.length - 1 - k, 1);
+  }
+  // Rellenar hasta el límite con fotos por decidir que no estén ocultas
+  if (S.day.ids.length < S.dayLimit) {
+    const inB = new Set(S.day.ids);
+    for (const p of S.photos) {
+      if (S.day.ids.length >= S.dayLimit) break;
+      if (isPending(p) && !isHidden(p) && !inB.has(p.id)) { S.day.ids.push(p.id); inB.add(p.id); }
+    }
+  }
+  S.daySet = new Set(S.day.ids);
+  metaSet('dayBatch', S.day).catch(() => {});
+}
+const todayLeft = () => (S.dayLimit && !S.day.unlimited) ? S.day.ids.filter(id => { const p = S.byId.get(id); return p && isPending(p) && !isHidden(p); }).length : null;
+
 const VIEWS = {
-  feed: { pred: p => !p.doneAt && (p.folderId ? S.filters.show.includes(p.folderId) : S.filters.pending) },
+  feed: { pred: p => !p.doneAt && !isHidden(p) && (p.folderId ? S.filters.show.includes(p.folderId)
+    : S.filters.pending && (!S.daySet || S.daySet.has(p.id))) },
   folder: { pred: p => !p.doneAt && p.folderId === S.curFolder },
   done: { pred: p => !!p.doneAt }
 };
@@ -329,12 +369,62 @@ const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'done' ? 
    VISTAS
    ========================================================= */
 function updateCounter() {
-  $('#count-n').textContent = pendingCount().toLocaleString('es-ES');
+  const total = pendingCount(), left = todayLeft();
+  const done = S.day && S.day.handled ? S.day.handled.length : 0;
+  if (left === null) {
+    $('#counter').innerHTML = `Quedan <b id="count-n">${total.toLocaleString('es-ES')}</b> por decidir` +
+      (S.dayLimit && S.day && S.day.unlimited ? `<span class="count-total">Hoy sin límite · ${plural(done, 'gestionada', 'gestionadas')}</span>` : '');
+  } else {
+    $('#counter').innerHTML = `Quedan <b id="count-n">${left.toLocaleString('es-ES')}</b> hoy<span class="count-total">${total.toLocaleString('es-ES')} por decidir en total</span>`;
+    // Aviso al terminar el lote del día (una vez al día)
+    if (left === 0 && total > 0 && S.day && S.day.ids.length && !S.day.doneShown && S.photos.length) {
+      S.day.doneShown = true; metaSet('dayBatch', S.day).catch(() => {});
+      setTimeout(() => dayDonePopup('Fotos de hoy gestionadas'), 400);
+    }
+  }
   const def = S.filters.pending && S.filters.show.length === 0;
   $('#filter-dot').hidden = def;
 }
 
-function feedItems() { return S.photos.filter(VIEWS.feed.pred).map(p => p.id); }
+/* Ventana "ya has gestionado las de hoy" con opción de seguir sin límite */
+async function dayDonePopup(title) {
+  const total = pendingCount();
+  const v = await ask(title,
+    `Has gestionado las fotos diarias. Te quedan por gestionar <b>${total.toLocaleString('es-ES')}</b> fotos en total.` +
+    (S.hiddenOrigins.size ? `<br>${plural(hiddenPendingCount(), 'está', 'están')} en tableros ocultos.` : ''),
+    [{ label: 'Hasta mañana', kind: 'primary', v: 'stop' }, { label: 'Seguir sin límite hoy', v: 'more' }]);
+  if (v === 'more') { S.day.unlimited = true; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); scrollTo(0, 0); }
+}
+/* Al entrar: resumen de ayer (una vez) o aviso si hoy ya está todo gestionado */
+let dayPopupAt = 0;
+async function enterDayCheck() {
+  if (Date.now() - dayPopupAt < 60000 || !$('#sheet').hidden || !$('#tour').hidden || !S.photos.length) return;
+  refreshBatch();
+  if (S.lastDay && !S.lastDay.shown) {
+    dayPopupAt = Date.now();
+    S.lastDay.shown = true; await metaSet('lastDay', S.lastDay);
+    await ask('Resumen de ayer', `Has gestionado <b>${S.lastDay.handled.toLocaleString('es-ES')}</b> ${S.lastDay.handled === 1 ? 'foto' : 'fotos'}. Te quedan <b>${pendingCount().toLocaleString('es-ES')}</b>.`,
+      [{ label: 'Vamos', kind: 'primary' }]);
+    return;
+  }
+  if (S.dayLimit && !S.day.unlimited && todayLeft() === 0 && pendingCount() > 0 && S.day.ids.length) {
+    dayPopupAt = Date.now();
+    await dayDonePopup('Ya has gestionado las de hoy');
+  }
+}
+/* Apuntar cada foto que deja de estar "por decidir" hoy (también las extra) */
+function trackHandled(prev, now) {
+  if (!S.day) return;
+  if (!S.day.handled) S.day.handled = [];
+  const wasP = prev && isPending(prev), isP = now && isPending(now);
+  const id = (prev || now).id, i = S.day.handled.indexOf(id);
+  if (wasP && !isP && i < 0) S.day.handled.push(id);
+  else if (!wasP && isP && i >= 0) S.day.handled.splice(i, 1);
+  metaSet('dayBatch', S.day).catch(() => {});
+}
+
+const hiddenPendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) && isHidden(p) ? 1 : 0), 0);
+function feedItems() { refreshBatch(); return S.photos.filter(VIEWS.feed.pred).map(p => p.id); }
 
 function renderFeed(keep = false) {
   const y = scrollY;
@@ -349,6 +439,8 @@ function updateFeedEmpty() {
   el.hidden = false;
   if (!S.photos.length) {
     el.innerHTML = `<div class="big-ic">${icon('image')}</div>Aún no hay fotos.<br>Empieza con unas 20 para probar.<br><button class="btn primary" data-act="import">${icon('plus')} Importar fotos</button>`;
+  } else if (S.dayLimit && todayLeft() === 0 && pendingCount() > 0 && S.filters.pending && !S.filters.show.length) {
+    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has gestionado las fotos diarias.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos en total.<br><span class="muted small-text">Mañana tendrás ${S.dayLimit} nuevas.</span><br><button class="btn" data-act="more-today">Seguir sin límite hoy</button>`;
   } else if (pendingCount() === 0 && S.filters.pending && !S.filters.show.length) {
     el.innerHTML = `<div class="big-ic">${icon('done')}</div>No queda nada por decidir.<br>Ahora toca hacer.`;
   } else {
@@ -432,6 +524,10 @@ function updateDoneCount() {
 }
 
 function renderSizeLimit() {
+  const di = $('#day-input'); if (di) di.value = S.dayLimit;
+  const dl = $('#day-label'); if (dl) dl.textContent = S.dayLimit ? `${S.dayLimit} fotos por decidir cada día` : 'Sin límite: se ven todas';
+  const hl = $('#hidden-label');
+  if (hl) hl.textContent = S.hiddenOrigins.size ? `${plural(S.hiddenOrigins.size, 'tablero oculto', 'tableros ocultos')} (${plural(hiddenPendingCount(), 'foto', 'fotos')} por decidir)` : 'Ninguno oculto';
   const so = $('#set-origin'); if (so) so.checked = S.showOrigin !== false;
   $('#size-val').textContent = layoutLabel(layoutFor(document.documentElement.clientWidth));
   $('#lim-input').value = S.activeLimit;
@@ -656,7 +752,7 @@ function openActions(id) {
 
 /* ---------- acciones sobre fotos ---------- */
 async function restorePhotos(prevs) {
-  const list = prevs.filter(pr => S.byId.has(pr.id)).map(pr => Object.assign(S.byId.get(pr.id), pr));
+  const list = prevs.filter(pr => S.byId.has(pr.id)).map(pr => { const cur = { ...S.byId.get(pr.id) }; const p = Object.assign(S.byId.get(pr.id), pr); trackHandled(cur, p); return p; });
   await putPhotos(list);
   markAllDirty(); rerenderCurrent(true);
   viewerAfterChange(list.map(p => p.id), false);
@@ -664,6 +760,7 @@ async function restorePhotos(prevs) {
 async function doMove(id, folderId) {
   const p = S.byId.get(id); const prev = { ...p };
   p.folderId = folderId;
+  trackHandled(prev, p);
   await putPhotos([p]);
   afterChange([id]);
   const f = S.folderById.get(folderId);
@@ -672,18 +769,21 @@ async function doMove(id, folderId) {
 async function doUnfolder(id) {
   const p = S.byId.get(id); const prev = { ...p };
   p.folderId = null;
+  trackHandled(prev, p);
   await putPhotos([p]); afterChange([id]);
   toast(p.doneAt ? 'Quitada de la carpeta' : 'Vuelve a Por decidir', () => restorePhotos([prev]));
 }
 async function doDone(id) {
   const p = S.byId.get(id); const prev = { ...p };
   p.doneAt = Date.now();
+  trackHandled(prev, p);
   await putPhotos([p]); afterChange([id]);
   toast('Hecho', () => restorePhotos([prev]));
 }
 async function doUndone(id) {
   const p = S.byId.get(id); const prev = { ...p };
   p.doneAt = null;
+  trackHandled(prev, p);
   await putPhotos([p]); afterChange([id]);
   toast('Devuelta', () => restorePhotos([prev]));
 }
@@ -704,6 +804,7 @@ async function doDelete(id) {
   let thumb, orig;
   try { [thumb, orig] = await Promise.all([getThumbAny(id).then(copy), getOriginal(id).then(copy)]); }
   catch (e) { thumb = orig = null; }
+  trackHandled(p, null);
   await deletePhotos([id]);
   afterChange([id], { deleted: true });
   S.byId.delete(id);
@@ -718,6 +819,7 @@ async function doDelete(id) {
     await txDone(t);
     S.byId.set(id, p); S.photos.push(p); sortPhotos();
     S.keys.add(p.key); S.deletedKeys.delete(p.key); await saveDeleted();
+    trackHandled(null, p);
     markAllDirty(); rerenderCurrent(true); scheduleSync();
   });
 }
@@ -1522,6 +1624,7 @@ function bindUI() {
   $('#feed-empty').onclick = async e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     if (b.dataset.act === 'import') openImportChoice();
+    if (b.dataset.act === 'more-today') { S.day.unlimited = true; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); }
     if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
   };
   $('#rem-export').onclick = exportBackup;
@@ -1600,6 +1703,17 @@ function bindUI() {
   };
   $('#size-plus').onclick = () => sizeStep(1);
   $('#size-minus').onclick = () => sizeStep(-1);
+  // Ajustes: fotos por día
+  const setDay = async n => {
+    n = clamp(isNaN(n) ? S.dayLimit : n, 0, 9999);
+    S.dayLimit = n; await metaSet('dayLimit', n);
+    if (S.day) S.day.doneShown = false;
+    markAllDirty(); renderSizeLimit(); updateCounter();
+  };
+  $('#day-minus').onclick = () => setDay(S.dayLimit <= 10 ? 0 : S.dayLimit - 10);
+  $('#day-plus').onclick = () => setDay(S.dayLimit + 10);
+  $('#day-input').addEventListener('change', () => setDay(parseInt($('#day-input').value || '0', 10)));
+  $('#set-hidden').onclick = openHiddenOrigins;
   // Ajustes: mostrar la carpeta de origen
   $('#set-origin').onchange = async e => { S.showOrigin = e.target.checked; document.body.classList.toggle('no-origin', !S.showOrigin); await metaSet('showOrigin', S.showOrigin); };
   // Ajustes: carpetas activas permitidas
@@ -1617,7 +1731,12 @@ function bindUI() {
     clearTimeout(rT);
     rT = setTimeout(() => { const m = masonryOf(S.view); if (m && m.layout !== m.layoutNow()) rerenderCurrent(true); }, 200);
   });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') updateReminder(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    updateReminder();
+    if (S.day && S.day.date !== todayStr2()) { markAllDirty(); if (S.view === 'feed') renderFeed(); else updateCounter(); }
+    setTimeout(enterDayCheck, 600);
+  });
 }
 
 /* =========================================================
@@ -1998,6 +2117,39 @@ function fmtAgo(ts) {
   return fmtDate(ts);
 }
 
+/* Selector de tableros (carpetas de origen) que no se muestran en el feed */
+function openHiddenOrigins() {
+  const counts = new Map();
+  S.photos.forEach(p => { if (p.origin) counts.set(p.origin, (counts.get(p.origin) || 0) + (isPending(p) ? 1 : 0)); });
+  const all = [...counts.keys()].sort((a, b) => a.localeCompare(b, 'es'));
+  if (!all.length) { ask('Sin tableros', 'Ninguna foto tiene carpeta de origen todavía. Se rellena al importar con Carpeta entera.', [{ label: 'Vale', kind: 'primary' }]); return; }
+  const { panel, close } = openSheet(`<h3 class="sh-title">No mostrar fotos de</h3>
+    <div class="search-box">${icon('search')}<input class="inp" id="ho-q" type="search" placeholder="Buscar tablero" autocomplete="off"></div>
+    <div class="sh-btns two"><button class="btn" data-b="all">Ocultar todos</button><button class="btn" data-b="none">Mostrar todos</button></div>
+    <div class="checks" id="ho-list"></div>`);
+  const q = $('#ho-q', panel), list = $('#ho-list', panel);
+  const draw = () => {
+    const nq = normTxt(q.value);
+    list.innerHTML = all.filter(o => !nq || normTxt(o).includes(nq)).map(o => `<div class="crow"><label class="chk">
+      <input type="checkbox" data-o="${esc(o)}" ${S.hiddenOrigins.has(o) ? 'checked' : ''}>
+      <span class="fname">${esc(o)}</span><span class="muted">${counts.get(o).toLocaleString('es-ES')}</span></label></div>`).join('') || '<p class="muted">Sin resultados.</p>';
+  };
+  const save = async () => { await metaSet('hiddenOrigins', [...S.hiddenOrigins]); markAllDirty(); renderSizeLimit(); updateCounter(); };
+  draw();
+  q.addEventListener('input', draw);
+  panel.onchange = async e => {
+    const c = e.target.closest('input[data-o]'); if (!c) return;
+    if (c.checked) S.hiddenOrigins.add(c.dataset.o); else S.hiddenOrigins.delete(c.dataset.o);
+    await save();
+  };
+  panel.onclick = async e => {
+    const b = e.target.closest('[data-b]'); if (!b) return;
+    const shown = all.filter(o => !normTxt(q.value) || normTxt(o).includes(normTxt(q.value)));
+    shown.forEach(o => b.dataset.b === 'all' ? S.hiddenOrigins.add(o) : S.hiddenOrigins.delete(o));
+    await save(); draw();
+  };
+}
+
 /* Elegir qué importar: archivos sueltos o una carpeta con subcarpetas */
 function openImportChoice() {
   const { panel, close } = openSheet(`<h3 class="sh-title">Importar</h3>
@@ -2057,6 +2209,10 @@ async function init() {
   S.snoozeUntil = await metaGet('snoozeUntil', 0);
   S.size = await metaGet('size', 0);
   S.showOrigin = await metaGet('showOrigin', true);
+  S.dayLimit = await metaGet('dayLimit', 50);
+  S.hiddenOrigins = new Set(await metaGet('hiddenOrigins', []));
+  S.day = await metaGet('dayBatch', null);
+  S.lastDay = await metaGet('lastDay', null);
   document.body.classList.toggle('no-origin', !S.showOrigin);
   S.activeLimit = await metaGet('activeLimit', DEFAULT_LIMIT);
   S.tombP = await metaGet('tombP', {}) || {};
@@ -2098,7 +2254,7 @@ async function init() {
   registerSW();
   updateCloudUI();
   scheduleSync(1200);
-  setTimeout(() => startTour(false), 450);
+  setTimeout(async () => { await startTour(false); setTimeout(enterDayCheck, 700); }, 450);
 }
 
 init();

@@ -130,6 +130,20 @@
         </div>
       </div>
       <div class="card">
+        <h2 class="card-title">Fotos por día</h2>
+        <div class="stepper">
+          <button class="icon-btn" id="day-minus" aria-label="10 menos"><span data-i="minus"></span></button>
+          <input id="day-input" class="inp num" type="number" inputmode="numeric" min="0" max="9999" aria-label="Fotos por día">
+          <button class="icon-btn" id="day-plus" aria-label="10 más"><span data-i="plus"></span></button>
+        </div>
+        <p class="muted small-text" id="day-label" style="margin:8px 0 0"></p>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Tableros ocultos</h2>
+        <p class="muted small-text" id="hidden-label"></p>
+        <button class="btn" id="set-hidden"><span data-i="filter"></span> Elegir tableros</button>
+      </div>
+      <div class="card">
         <label class="chk"><input type="checkbox" id="set-origin" checked><span class="fname">Mostrar carpeta de origen</span></label>
         <p class="muted small-text" style="margin:8px 0 0">Nombre pequeño en gris de la subcarpeta de la que viene cada foto (solo en las importadas con Carpeta entera).</p>
       </div>
