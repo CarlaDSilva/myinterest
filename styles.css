@@ -419,3 +419,5 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .fname-l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fnext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .sec { margin: 14px 0 8px; }
+
+.light-toggle { margin-top: 12px; }

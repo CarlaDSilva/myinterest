@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.7 · Helado de frutos rojos';
+const VERSION = '1.8 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1541,6 +1541,7 @@ function bindUI() {
   // Nube
   $('#cloud-connect').onclick = connectCloud;
   $('#cloud-key').addEventListener('keydown', e => { if (e.key === 'Enter') connectCloud(); });
+  $('#cloud-lighten').onchange = async e => { C.lighten = e.target.checked; await metaSet('cloudLighten', C.lighten); updateCloudUI(); };
   $('#cloud-sync').onclick = () => { C.full = false; runSync({ manual: true }); };
   $('#cloud-disconnect').onclick = async () => {
     const ok = await ask('Desconectar la nube', 'Las fotos se quedan en este dispositivo y en la nube. Solo deja de sincronizar.', [{ label: 'Desconectar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
@@ -1613,7 +1614,7 @@ function bindUI() {
    4. El Worker se niega a pasar de 9 GB: nunca se sale del plan gratis.
    ========================================================= */
 const WORKER_URL = (() => { try { return localStorage.getItem('mi_worker_url') || 'https://myinterest.carlita.workers.dev'; } catch (e) { return 'https://myinterest.carlita.workers.dev'; } })();
-const C = { key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
+const C = { lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
   uploaded: new Set(), full: false, monthLimit: false, usage: null, status: '', upLeft: 0, error: '' };
 const cloudOn = () => !!C.key;
 function loadCloud() { try { C.key = localStorage.getItem('mi_sync_key') || ''; } catch (e) { C.key = ''; } }
@@ -1764,8 +1765,10 @@ async function uploadLoop() {
       for (const p of q) {
         if (!navigator.onLine || !cloudOn()) return;
         if (!S.byId.has(p.id) || p.b) continue;
-        const [th, o] = await Promise.all([getThumb(p.id), getOriginal(p.id)]);
-        if (!th || !o) { skip.add(p.id); continue; }
+        const [th, o0] = await Promise.all([getThumb(p.id), getOriginal(p.id)]);
+        if (!th || !o0) { skip.add(p.id); continue; }
+        const o = C.lighten ? await lighten(o0, p) : o0;
+        if (o !== o0) C.saved += o0.size - o.size;
         for (const [k, blob] of [['t', th], ['o', o]]) {
           const r = await api(`/b/${k}/${p.id}`, { method: 'PUT', headers: { 'Content-Type': blob.type || (k === 't' ? 'image/jpeg' : 'application/octet-stream') }, body: blob });
           if (r.status === 507) {
@@ -1778,6 +1781,7 @@ async function uploadLoop() {
           try { const j = await r.json(); if (j.bytes != null) C.usage = { bytes: j.bytes, limit: j.limit }; } catch (e) {}
         }
         p.b = true; C.uploaded.add(p.id);
+        metaSet('cloudSaved', C.saved).catch(() => {});
         await putPhotos([p], false);
         C.upLeft--; updateCloudUI();
         if (C.uploaded.size % 20 === 0) { metaSet('cloudUploaded', [...C.uploaded]).catch(() => {}); scheduleSync(300); }
@@ -1790,6 +1794,29 @@ async function uploadLoop() {
     if (C.uploaded.size) scheduleSync(800);
     updateCloudUI();
   }
+}
+
+/* Aligerar una foto antes de subirla: lado largo como máximo 2560 px, JPEG al 85 %.
+   La copia de este dispositivo no se toca; solo se aligera la que va a la nube. */
+const LIGHT_MAX = 2560, LIGHT_Q = 0.85, LIGHT_MIN_BYTES = 1.2 * 1024 * 1024;
+async function lighten(blob, p) {
+  if (p.kind === 'video') return blob;
+  if (blob.size < LIGHT_MIN_BYTES && Math.max(p.w || 0, p.h || 0) <= LIGHT_MAX) return blob;
+  let d;
+  try {
+    d = await decode(blob);
+    const sc = Math.min(1, LIGHT_MAX / Math.max(d.w, d.h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(d.w * sc); c.height = Math.round(d.h * sc);
+    const x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(d.src, 0, 0, c.width, c.height);
+    const out = await new Promise(r => c.toBlob(r, 'image/jpeg', LIGHT_Q));
+    c.width = c.height = 0;
+    return out && out.size < blob.size * 0.9 ? out : blob;   // si apenas ahorra, se sube la original
+  } catch (e) { return blob; }
+  finally { if (d) d.close(); }
 }
 
 /* Descargas desde la nube: miniaturas (hasta 4 a la vez) y originales */
@@ -1855,6 +1882,7 @@ function updateCloudUI() {
   const on = cloudOn();
   const offEl = $('#cloud-off'), onEl = $('#cloud-on'); if (!offEl) return;
   offEl.hidden = on; onEl.hidden = !on;
+  const lt = $('#cloud-lighten'); if (lt) lt.checked = C.lighten;
   if (!on) return;
   const u = C.usage;
   const ago = C.lastSync ? fmtAgo(C.lastSync) : 'nunca';
@@ -1862,6 +1890,8 @@ function updateCloudUI() {
     `<span>Estado</span><b>${esc(C.status || (C.error ? C.error : 'Conectada'))}</b>` +
     `<span>Última sincronización</span><b>${ago}</b>` +
     `<span>Espacio usado</span><b>${u ? `${fmtBytes(u.bytes)} de ${fmtBytes(u.limit)}` : '—'}</b>` +
+    `<span>Aligerar al subir</span><b>${C.lighten ? 'Sí' : 'No'}</b>` +
+    (C.saved ? `<span>Ahorrado al aligerar</span><b>${fmtBytes(C.saved)}</b>` : '') +
     `<span>Por subir</span><b>${(C.upLeft || S.photos.filter(p => !p.b).length).toLocaleString('es-ES')}</b>` +
     (C.full ? `<span>Aviso</span><b>Nube llena (tope de 9 GB)</b>` : '') +
     (C.monthLimit ? `<span>Aviso</span><b>Límite de escrituras del mes</b>` : '');
@@ -1941,6 +1971,8 @@ async function init() {
   C.lastSync = await metaGet('cloudLastSync', 0);
   C.uploaded = new Set(await metaGet('cloudUploaded', []));
   loadCloud();
+  C.lighten = await metaGet('cloudLighten', true);
+  C.saved = await metaGet('cloudSaved', 0);
   // Fotos y carpetas de versiones anteriores: sin hora de cambio
   const oldP = S.photos.filter(p => !p.u), oldF = S.folders.filter(f => !f.u);
   oldP.forEach(p => { p.u = p.addedAt || 1; if (p.b === undefined) p.b = false; });
