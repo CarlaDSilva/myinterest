@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.9 · Helado de frutos rojos';
+const VERSION = '1.10 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -238,7 +238,7 @@ class Masonry {
     const t = document.createElement('div');
     t.className = 'tile'; t.dataset.id = p.id;
     t.style.aspectRatio = `${p.w || 1} / ${p.h || 1}`;
-    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>${p.kind === 'video' ? `<span class="vb">${icon('play')}</span>` : ''}` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
+    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>${p.kind === 'video' ? `<span class="vb">${icon('play')}</span>` : ''}<span class="orig"></span>` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
     this.paint(t, p);
     return t;
   }
@@ -247,6 +247,7 @@ class Masonry {
     if (f && this.opt.border !== false) { t.classList.add('inf'); t.style.setProperty('--fc', f.color); }
     else { t.classList.remove('inf'); t.style.removeProperty('--fc'); }
     t.classList.toggle('has-note', !!p.note);
+    const og = t.querySelector('.orig'); if (og) og.textContent = p.origin || '';
     if (this.opt.caption) { const c = t.querySelector('.cap'); if (c) c.textContent = this.opt.caption(p); }
   }
   async loadThumbs(ids) {
@@ -431,6 +432,7 @@ function updateDoneCount() {
 }
 
 function renderSizeLimit() {
+  const so = $('#set-origin'); if (so) so.checked = S.showOrigin !== false;
   $('#size-val').textContent = layoutLabel(layoutFor(document.documentElement.clientWidth));
   $('#lim-input').value = S.activeLimit;
 }
@@ -908,6 +910,11 @@ async function makeThumb(blob) {
   } finally { d.close(); }
 }
 const isQuota = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
+/* Subcarpeta de origen: la carpeta que contiene el archivo (solo al importar una carpeta entera) */
+function originOf(f) {
+  const parts = String(f.webkitRelativePath || '').split('/').filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 2].slice(0, 60) : '';
+}
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|3gp)$/i;
 const isVideoFile = f => (f.type && f.type.startsWith('video/')) || VIDEO_RE.test(f.name);
 const isImageFile = f => isVideoFile(f) || (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp)$/i.test(f.name);
@@ -962,15 +969,23 @@ async function importFiles(fileList) {
   const files = [...fileList].sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'es'));
   if (cloudOn()) { try { await runSync(); } catch (e) {} }   // así se detectan las que ya subió otro dispositivo
   const seen = new Set();
-  const todo = []; let dup = 0, wasDeleted = 0, notImg = 0;
+  const todo = [], fixOrigin = []; let dup = 0, wasDeleted = 0, notImg = 0;
   for (const f of files) {
     if (!isImageFile(f)) { notImg++; continue; }
     const key = f.name + '|' + f.size;
-    if (S.keys.has(key) || seen.has(key)) { dup++; continue; }
+    if (S.keys.has(key) || seen.has(key)) {
+      dup++;
+      // Repetida: si le falta la carpeta de origen, se le pone ahora
+      const o = originOf(f);
+      if (o) { const ex = S.photos.find(p => p.key === key && !p.origin); if (ex) { ex.origin = o; fixOrigin.push(ex); } }
+      continue;
+    }
     if (S.deletedKeys.has(key)) { wasDeleted++; continue; }
     seen.add(key); todo.push(f);
   }
+  if (fixOrigin.length) { await putPhotos(fixOrigin); fixOrigin.forEach(p => { [MF, MD, MH].forEach(m => m && m.update(p.id)); }); }
   if (!todo.length) {
+    if (fixOrigin.length) { await ask('Nada nuevo que importar', summaryText(0, dup, wasDeleted, notImg, 0) + `<br>${plural(fixOrigin.length, 'foto recibió', 'fotos recibieron')} el nombre de su carpeta de origen.`, [{ label: 'Vale', kind: 'primary' }]); return; }
     await ask('Nada nuevo que importar', summaryText(0, dup, wasDeleted, notImg, 0), [{ label: 'Vale', kind: 'primary' }]);
     return;
   }
@@ -1009,7 +1024,7 @@ async function importFiles(fileList) {
       // Los vídeos se guardan sin copiarlos a memoria (pueden pesar cientos de MB)
       const blob = video ? f : new Blob([await f.arrayBuffer()], { type: f.type || 'image/jpeg' });
       const { thumb, w, h } = video ? await videoThumb(blob) : await makeThumb(blob);
-      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: f.type || (video ? 'video/mp4' : 'image/jpeg'), w, h, folderId: null, doneAt: null, note: '', addedAt: base + i, u: Date.now(), b: false };
+      const p = { id: uid(), key: f.name + '|' + f.size, name: f.name, size: f.size, type: f.type || (video ? 'video/mp4' : 'image/jpeg'), w, h, folderId: null, doneAt: null, note: '', addedAt: base + i, u: Date.now(), b: false, origin: originOf(f) };
       if (video) p.kind = 'video';
       if (takeRestore(p)) restored++;
       const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
@@ -1585,6 +1600,8 @@ function bindUI() {
   };
   $('#size-plus').onclick = () => sizeStep(1);
   $('#size-minus').onclick = () => sizeStep(-1);
+  // Ajustes: mostrar la carpeta de origen
+  $('#set-origin').onchange = async e => { S.showOrigin = e.target.checked; document.body.classList.toggle('no-origin', !S.showOrigin); await metaSet('showOrigin', S.showOrigin); };
   // Ajustes: carpetas activas permitidas
   $('#lim-minus').onclick = () => changeLimit(S.activeLimit - 1);
   $('#lim-plus').onclick = () => changeLimit(S.activeLimit + 1);
@@ -1628,11 +1645,11 @@ function scheduleSync(ms = 4000) {
 }
 
 const encP = p => ({ i: p.id, k: p.key, t: p.type || '', v: p.kind === 'video' ? 'v' : 'i', w: p.w, h: p.h,
-  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0 });
+  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0, o: p.origin || '' });
 function decP(r) {
   const cut = r.k.lastIndexOf('|');
   const p = { id: r.i, key: r.k, name: r.k.slice(0, cut), size: +r.k.slice(cut + 1), type: r.t || '', w: r.w, h: r.h,
-    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b };
+    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b, origin: r.o || '' };
   if (r.v === 'v') p.kind = 'video';
   return p;
 }
@@ -1787,7 +1804,7 @@ async function applyRemote(st) {
       S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key); putP.push(p);
     } else {
       let ch = false;
-      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u }); ch = true; }
+      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u, origin: d.origin || l.origin || '' }); ch = true; }
       if (r.b && !l.b) { l.b = true; ch = true; }
       if (ch) putP.push(l);
     }
@@ -2039,6 +2056,8 @@ async function init() {
   S.lastExport = await metaGet('lastExport', 0);
   S.snoozeUntil = await metaGet('snoozeUntil', 0);
   S.size = await metaGet('size', 0);
+  S.showOrigin = await metaGet('showOrigin', true);
+  document.body.classList.toggle('no-origin', !S.showOrigin);
   S.activeLimit = await metaGet('activeLimit', DEFAULT_LIMIT);
   S.tombP = await metaGet('tombP', {}) || {};
   S.tombF = await metaGet('tombF', {}) || {};
