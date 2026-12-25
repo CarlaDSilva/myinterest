@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.13 · Helado de frutos rojos';
+const VERSION = '1.14 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -187,7 +187,7 @@ function refreshBatch() {
   // Rellenar hasta el límite con fotos por decidir que no estén ocultas
   if (S.day.ids.length < S.dayLimit) {
     const inB = new Set(S.day.ids);
-    for (const p of S.photos) {
+    for (const p of shuffled(S.photos)) {
       if (S.day.ids.length >= S.dayLimit) break;
       if (isPending(p) && !isHidden(p) && !inB.has(p.id)) { S.day.ids.push(p.id); inB.add(p.id); }
     }
@@ -314,7 +314,26 @@ class Masonry {
     const u = this.urls.get(id); if (u) { URL.revokeObjectURL(u); this.urls.delete(id); }
     const i = this.items.indexOf(id);
     if (i >= 0) { this.items.splice(i, 1); if (i < this.idx) this.idx--; }
+    this.relayoutSoon();
     this.more();
+  }
+  /* Volver a repartir las fotos ya pintadas en las columnas (sin recargar las miniaturas) */
+  relayoutSoon() { cancelAnimationFrame(this.rlT); this.rlT = requestAnimationFrame(() => this.relayout()); }
+  relayout() {
+    const shown = this.items.slice(0, this.idx).filter(id => this.tiles.has(id));
+    [...this.el.children].forEach(c => { if (c !== this.sentinel) c.remove(); });
+    this.newRow();
+    for (const id of shown) {
+      const t = this.tiles.get(id), p = S.byId.get(id); if (!p) continue;
+      t.classList.remove('full');
+      if (this.mix && this.segCount >= 4) { t.classList.add('full'); this.el.insertBefore(t, this.sentinel); this.newRow(); }
+      else {
+        let k = 0; for (let n = 1; n < this.n; n++) if (this.heights[n] < this.heights[k]) k = n;
+        this.cols[k].appendChild(t);
+        this.heights[k] += (p.h && p.w ? p.h / p.w : 1) + 0.05;
+        this.segCount++;
+      }
+    }
   }
   update(id) { const t = this.tiles.get(id), p = S.byId.get(id); if (t && p) this.paint(t, p); }
 }
@@ -424,7 +443,21 @@ function trackHandled(prev, now) {
 }
 
 const hiddenPendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) && isHidden(p) ? 1 : 0), 0);
-function feedItems() { refreshBatch(); return S.photos.filter(VIEWS.feed.pred).map(p => p.id); }
+/* Orden aleatorio del feed: mezcla distinta cada día, pero estable durante el día */
+const rankCache = { day: '', map: new Map() };
+function rankOf(id) {
+  const day = todayStr2();
+  if (rankCache.day !== day) { rankCache.day = day; rankCache.map.clear(); }
+  let r = rankCache.map.get(id);
+  if (r === undefined) {
+    let h = 2166136261; const s = day + '|' + id;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    r = h >>> 0; rankCache.map.set(id, r);
+  }
+  return r;
+}
+const shuffled = list => list.slice().sort((a, b) => rankOf(a.id) - rankOf(b.id));
+function feedItems() { refreshBatch(); return shuffled(S.photos.filter(VIEWS.feed.pred)).map(p => p.id); }
 
 function renderFeed(keep = false) {
   const y = scrollY;
