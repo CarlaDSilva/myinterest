@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.16 · Helado de frutos rojos';
+const VERSION = '1.17 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1721,7 +1721,7 @@ function bindUI() {
     C.videoMB = clamp(parseInt($('#video-mb').value, 10) || 30, 1, 5000); await metaSet('videoMB', C.videoMB); renderCacheUI(); uploadLoop();
   });
   $('#cloud-lighten').onchange = async e => { C.lighten = e.target.checked; await metaSet('cloudLighten', C.lighten); updateCloudUI(); };
-  $('#cloud-sync').onclick = () => { C.full = false; runSync({ manual: true }); };
+  $('#cloud-sync').onclick = () => { C.full = false; C.failed.clear(); runSync({ manual: true }); };
   $('#cloud-disconnect').onclick = async () => {
     const ok = await ask('Desconectar la nube', 'Las fotos se quedan en este dispositivo y en la nube. Solo deja de sincronizar.', [{ label: 'Desconectar', kind: 'primary', v: true }, { label: 'Cancelar', v: false }]);
     if (!ok) return;
@@ -1811,7 +1811,7 @@ function bindUI() {
    4. El Worker se niega a pasar de 9 GB: nunca se sale del plan gratis.
    ========================================================= */
 const WORKER_URL = (() => { try { return localStorage.getItem('mi_worker_url') || 'https://myinterest.carlita.workers.dev'; } catch (e) { return 'https://myinterest.carlita.workers.dev'; } })();
-const C = { cache: {}, cacheGB: 1, videoMode: 'all', videoMB: 30, cursor: '', legacyDone: false, blobGone: new Set(), blobMine: new Set(), sentUploaded: null, lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
+const C = { failed: new Set(), cache: {}, cacheGB: 1, videoMode: 'all', videoMB: 30, cursor: '', legacyDone: false, blobGone: new Set(), blobMine: new Set(), sentUploaded: null, lighten: true, saved: 0, key: '', lastPush: 0, lastSync: 0, busy: false, again: false, timer: null, uploading: false,
   uploaded: new Set(), full: false, monthLimit: false, usage: null, status: '', upLeft: 0, error: '' };
 const cloudOn = () => !!C.key;
 function loadCloud() { try { C.key = localStorage.getItem('mi_sync_key') || ''; } catch (e) { C.key = ''; } }
@@ -2047,11 +2047,14 @@ async function uploadLoop() {
         const [th, o0] = await Promise.all([getThumb(p.id), getOriginal(p.id)]);
         if (!th || !o0) { skip.add(p.id); continue; }
         // Vídeo que no se debe subir: solo miniatura, y se marca "sin original en la nube"
-        const sendOrig = p.kind !== 'video' || videoAllowed(p);
+        // Cloudflare no acepta envíos de más de 100 MB en el plan gratis: esos vídeos van solo con miniatura
+        const tooBig = o0.size > 95 * 1024 * 1024;
+        const sendOrig = !tooBig && (p.kind !== 'video' || videoAllowed(p));
         if (!sendOrig && onlyOrig) { skip.add(p.id); continue; }
         const o = sendOrig ? (C.lighten ? await lighten(o0, p) : o0) : null;
         if (o && o !== o0) C.saved += o0.size - o.size;
         const parts = onlyOrig ? [['o', o]] : sendOrig ? [['t', th], ['o', o]] : [['t', th]];
+        try {
         for (const [k, blob] of parts) {
           const r = await api(`/b/${k}/${p.id}`, { method: 'PUT', headers: { 'Content-Type': blob.type || (k === 't' ? 'image/jpeg' : 'application/octet-stream') }, body: blob });
           if (r.status === 507) {
@@ -2063,6 +2066,14 @@ async function uploadLoop() {
           if (!r.ok) throw new Error('subida ' + r.status);
           try { const j = await r.json(); if (j.bytes != null) C.usage = { bytes: j.bytes, limit: j.limit }; } catch (e) {}
         }
+        } catch (e) {
+          // Sin red: se para y se reintenta más tarde. Otro fallo: se salta ESA foto y se sigue con las demás
+          if (!navigator.onLine || (e && e.name === 'TypeError')) throw e;
+          console.warn('No se pudo subir', p.name, e);
+          C.failed.add(p.id); skip.add(p.id); updateCloudUI();
+          continue;
+        }
+        C.failed.delete(p.id);
         const wasNov = !!p.nov;
         p.b = true; C.uploaded.add(p.id);
         metaSet('cloudSaved', C.saved).catch(() => {});
@@ -2231,6 +2242,7 @@ function updateCloudUI() {
     `<span>Espacio usado</span><b>${u ? `${fmtBytes(u.bytes)} de ${fmtBytes(u.limit)}` : '—'}</b>` +
     `<span>Aligerar al subir</span><b>${C.lighten ? 'Sí' : 'No'}</b>` +
     (C.saved ? `<span>Ahorrado al aligerar</span><b>${fmtBytes(C.saved)}</b>` : '') +
+    (C.failed.size ? `<span>Con error al subir</span><b>${C.failed.size.toLocaleString('es-ES')}</b>` : '') +
     `<span>Por subir</span><b>${(C.upLeft || S.photos.filter(p => !p.b).length).toLocaleString('es-ES')}</b>` +
     (C.full ? `<span>Aviso</span><b>Nube llena (tope de 9 GB)</b>` : '') +
     (C.monthLimit ? `<span>Aviso</span><b>Límite de escrituras del mes</b>` : '');
