@@ -2,7 +2,7 @@
    Guarda los archivos de la app para que funcione sin conexión.
    Al cambiar VERSION, se descarga la nueva versión, se borra la caché
    antigua y la app se recarga sola. */
-const VERSION = '1.14-helado-frutos-rojos';
+const VERSION = '1.15-helado-frutos-rojos';
 const CACHE = 'myinterest-' + VERSION;
 const ASSETS = [
   './',

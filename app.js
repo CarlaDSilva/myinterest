@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.14 · Helado de frutos rojos';
+const VERSION = '1.15 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -172,7 +172,13 @@ function refreshBatch() {
       S.lastDay = { date: S.day.date, handled: S.day.handled.length, shown: false };
       metaSet('lastDay', S.lastDay).catch(() => {});
     }
-    S.day = { date: today, ids: [], doneShown: false, unlimited: false, handled: [] };
+    S.day = { date: today, ids: [], doneShown: false, unlimited: false, handled: [], algo: 2 };
+  }
+  // Lote elegido con la versión antigua (en orden de importación): se rehace al azar,
+  // conservando las fotos que ya gestionaste hoy
+  if (S.day.algo !== 2) {
+    S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return p && !isPending(p); });
+    S.day.algo = 2;
   }
   if (!S.day.handled) S.day.handled = [];
   if (!S.dayLimit || S.day.unlimited) { S.daySet = null; metaSet('dayBatch', S.day).catch(() => {}); return; }
