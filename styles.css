@@ -433,3 +433,5 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .tile.inf .orig { right: 11px; bottom: 9px; }
 
 .count-total { display: block; font-size: 16px; color: var(--muted); margin-top: 2px; }
+
+.waiting { margin: 0 var(--pad) 10px; font-size: 16px; color: var(--muted); }

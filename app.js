@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.15 · Helado de frutos rojos';
+const VERSION = '1.16 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -164,6 +164,10 @@ const saveDeleted = () => metaSet('deletedKeys', [...S.deletedKeys]);
    - Lote diario: el primer día que entras se apartan N fotos por decidir. Ese día solo ves
      esas; al gestionarlas, se acaba. Al día siguiente sale un lote nuevo. */
 const isHidden = p => !!(p.origin && S.hiddenOrigins.has(p.origin));
+/* ¿Se puede ver aquí? Sí si está en este dispositivo o ya está subida a la nube.
+   Las que otro dispositivo aún no ha subido no salen en el feed (se verían en gris). */
+const localIds = new Set();
+const isAvail = p => !!(p.b || localIds.has(p.id) || !C.key);
 const todayStr2 = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 function refreshBatch() {
   const today = todayStr2();
@@ -183,7 +187,7 @@ function refreshBatch() {
   if (!S.day.handled) S.day.handled = [];
   if (!S.dayLimit || S.day.unlimited) { S.daySet = null; metaSet('dayBatch', S.day).catch(() => {}); return; }
   // Fuera del lote: las que se han ocultado (si siguen por decidir) y las borradas
-  S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return p && !(isPending(p) && isHidden(p)); });
+  S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return p && !(isPending(p) && (isHidden(p) || !isAvail(p))); });
   // Si sobran (bajaste el límite), se quitan primero las aún sin decidir del final
   while (S.day.ids.length > S.dayLimit) {
     const k = [...S.day.ids].reverse().findIndex(id => isPending(S.byId.get(id)));
@@ -195,7 +199,7 @@ function refreshBatch() {
     const inB = new Set(S.day.ids);
     for (const p of shuffled(S.photos)) {
       if (S.day.ids.length >= S.dayLimit) break;
-      if (isPending(p) && !isHidden(p) && !inB.has(p.id)) { S.day.ids.push(p.id); inB.add(p.id); }
+      if (isPending(p) && !isHidden(p) && isAvail(p) && !inB.has(p.id)) { S.day.ids.push(p.id); inB.add(p.id); }
     }
   }
   S.daySet = new Set(S.day.ids);
@@ -204,7 +208,7 @@ function refreshBatch() {
 const todayLeft = () => (S.dayLimit && !S.day.unlimited) ? S.day.ids.filter(id => { const p = S.byId.get(id); return p && isPending(p) && !isHidden(p); }).length : null;
 
 const VIEWS = {
-  feed: { pred: p => !p.doneAt && !isHidden(p) && (p.folderId ? S.filters.show.includes(p.folderId)
+  feed: { pred: p => !p.doneAt && !isHidden(p) && isAvail(p) && (p.folderId ? S.filters.show.includes(p.folderId)
     : S.filters.pending && (!S.daySet || S.daySet.has(p.id))) },
   folder: { pred: p => !p.doneAt && p.folderId === S.curFolder },
   done: { pred: p => !!p.doneAt }
@@ -395,6 +399,9 @@ const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'done' ? 
    ========================================================= */
 function updateCounter() {
   const total = pendingCount(), left = todayLeft();
+  const waiting = C.key ? S.photos.reduce((n, p) => n + (!p.b && !localIds.has(p.id) ? 1 : 0), 0) : 0;
+  const wEl = $('#waiting');
+  if (wEl) { wEl.hidden = !waiting; wEl.textContent = waiting ? `${waiting.toLocaleString('es-ES')} fotos aún no se han subido desde el dispositivo donde las importaste. Irán apareciendo mientras ese dispositivo tenga la app abierta.` : ''; }
   const done = S.day && S.day.handled ? S.day.handled.length : 0;
   if (left === null) {
     $('#counter').innerHTML = `Quedan <b id="count-n">${total.toLocaleString('es-ES')}</b> por decidir` +
@@ -1174,7 +1181,7 @@ async function importFiles(fileList) {
       t.objectStore('thumbs').put(thumb, p.id);
       t.objectStore('originals').put(blob, p.id);
       await txDone(t);
-      S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key);
+      S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key); localIds.add(p.id);
       ok++;
     } catch (e) {
       if (isQuota(e)) { full = true; break; }
@@ -2132,7 +2139,7 @@ async function getOriginalAny(id) {
   const o = await cloudGet('o', id);
   if (o) {
     if (C.cacheGB > 0) {
-      try { await idbPut('originals', o, id); C.cache[id] = { s: o.size, at: Date.now() }; saveCache(); await trimCache(C.cacheGB); } catch (e) {}
+      try { await idbPut('originals', o, id); C.cache[id] = { s: o.size, at: Date.now() }; localIds.add(id); saveCache(); await trimCache(C.cacheGB); } catch (e) {}
     }
   }
   return o;
@@ -2152,7 +2159,7 @@ function cachePlan(gb) {   // qué habría que borrar para quedar por debajo de 
 async function trimCache(gb, ids = cachePlan(gb)) {
   if (!ids.length) return 0;
   const t = tx('originals', 'readwrite'); ids.forEach(id => t.objectStore('originals').delete(id)); await txDone(t);
-  ids.forEach(id => delete C.cache[id]); saveCache();
+  ids.forEach(id => { delete C.cache[id]; localIds.delete(id); }); saveCache();
   return ids.length;
 }
 async function setCacheLimit(gb) {
@@ -2318,6 +2325,7 @@ async function init() {
   }
   const [photos, folders] = await Promise.all([getAll('photos'), getAll('folders')]);
   S.photos = photos; sortPhotos();
+  try { (await reqP(tx('originals').objectStore('originals').getAllKeys())).forEach(k => localIds.add(k)); } catch (e) {}
   photos.forEach(p => { S.byId.set(p.id, p); S.keys.add(p.key); });
   S.folders = folders; indexFolders();
   S.filters = await metaGet('filters', { pending: true, show: [] });
