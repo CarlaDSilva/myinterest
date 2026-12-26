@@ -435,3 +435,26 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .count-total { display: block; font-size: 16px; color: var(--muted); margin-top: 2px; }
 
 .waiting { margin: 0 var(--pad) 10px; font-size: 16px; color: var(--muted); }
+
+/* menú de bolitas */
+#radial { position: fixed; inset: 0; z-index: 90; background: rgba(8,5,8,0); transition: background .18s; touch-action: none; -webkit-user-select: none; user-select: none; }
+#radial.on { background: rgba(8,5,8,.62); }
+#radial.closing { background: rgba(8,5,8,0); }
+#radial .rd-lift { position: fixed; object-fit: cover; border-radius: 16px; transition: transform .18s; box-shadow: 0 10px 30px rgba(0,0,0,.5); pointer-events: none; }
+#radial.on .rd-lift { transform: scale(1.04); }
+#radial.closing .rd-lift { transform: scale(1); opacity: 0; transition: opacity .2s, transform .2s; }
+#radial .rd-origin { position: fixed; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; border: 2px solid rgba(255,255,255,.7); pointer-events: none; opacity: 0; transition: opacity .15s; }
+#radial.on .rd-origin { opacity: 1; }
+#radial.closing .rd-origin { opacity: 0; }
+.rd-b { position: fixed; width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%; border: 0; padding: 0;
+  background: #2c2228; color: var(--text, #f4e9ee); display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 18px rgba(0,0,0,.45); transform: translate(var(--dx), var(--dy)) scale(.3); opacity: 0;
+  transition: transform .2s cubic-bezier(.3,1.4,.6,1), opacity .15s, background .12s; transition-delay: calc(var(--k) * 18ms); }
+.rd-b svg { width: 26px; height: 26px; }
+#radial.on .rd-b { transform: none; opacity: 1; }
+#radial.closing .rd-b { transform: translate(var(--dx), var(--dy)) scale(.3); opacity: 0; transition-delay: 0s; }
+.rd-b.hot { background: var(--accent); color: #1a1016; transform: scale(1.22) !important; transition-delay: 0s; }
+.rd-b.danger.hot { background: var(--danger); }
+.rd-l { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+  background: rgba(20,14,18,.92); color: #fff; font-size: 16px; padding: 4px 10px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .12s; }
+.rd-b.hot .rd-l { opacity: 1; }

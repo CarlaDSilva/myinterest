@@ -1,4 +1,4 @@
-# MyInterest 1.19 · Helado de frutos rojos — Guía
+# MyInterest 1.20 · Helado de frutos rojos — Guía
 
 ## 1. Los archivos
 
@@ -61,7 +61,7 @@ Marca cada punto:
 
 1. Importa 20 fotos desde *Elegir archivos*. Debe decir "Importadas: 20" y el contador "Quedan 20 por decidir".
 2. Importa otra vez 5 de esas 20. Debe decir "Repetidas ignoradas: 5".
-3. Mantén pulsada una foto medio segundo: la foto da un pequeño salto y se abre el menú con 4 opciones como máximo (Hecho, Guardar, Sacar de la carpeta, Borrar). **No** debe salir el menú de iOS (Copiar, Compartir…).
+3. Mantén pulsada una foto medio segundo (en el feed o vista en grande): se oscurece la pantalla y salen bolitas alrededor del dedo (Hecho, Guardar, Archivo, Sacar de la carpeta, Borrar). Sin levantar el dedo, desliza hasta una bolita (se agranda y dice su nombre) y suelta. Si sueltas sin elegir, el menú queda abierto para tocar una bolita; tocando fuera se cierra. **No** debe salir el menú de iOS (Copiar, Compartir…).
 4. Guardar (chincheta) → escribe "Prueba" en el buscador → *Crear «Prueba»*. El contador baja a 19. Toca el botón de deshacer (flecha curva): vuelve a 20.
 5. Mueve una foto a "Prueba", marca otra como *Hecho* y borra otra. Contador: 17.
 6. Filtros → *Seleccionar todo*: la foto de "Prueba" aparece con borde de su color. *Deseleccionar todo* → el feed se vacía. Toca *Solo* en "Por decidir" para volver.

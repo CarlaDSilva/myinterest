@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.19 · Helado de frutos rojos';
+const VERSION = '1.20 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -235,7 +235,7 @@ class Masonry {
     this.heights = []; this.cols = []; this.busy = false;
     this.sentinel = document.createElement('div'); this.sentinel.className = 'sentinel';
     this.io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) this.more(); }, { rootMargin: '1500px 0px' });
-    attachPress(el, id => openViewer(this.ctx, id), id => openActions(id));
+    attachPress(el, id => openViewer(this.ctx, id), (id, x, y, t) => openRadial(id, x, y, { tile: t, held: true }));
   }
   colCount() {
     return colsFor(this.el.clientWidth || document.documentElement.clientWidth);
@@ -375,7 +375,7 @@ function attachPress(el, onTap, onLong) {
       t.classList.remove('holding'); t.classList.remove('pressed'); void t.offsetWidth; t.classList.add('pressed');
       setTimeout(() => t.classList.remove('pressed'), 400);
       lastLongPress = Date.now();
-      onLong(t.dataset.id);
+      onLong(t.dataset.id, sx, sy, t);
     }, LONG_PRESS_MS);
   });
   el.addEventListener('pointermove', e => {
@@ -388,7 +388,11 @@ function attachPress(el, onTap, onLong) {
     if (t && wasTimer && !fired) onTap(t.dataset.id);
   });
   el.addEventListener('pointercancel', () => { reset(); target = null; });
-  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const t = e.target.closest('.tile');                       // clic derecho en el ordenador
+    if (t && e.pointerType !== 'touch' && !radial) { reset(); target = null; openRadial(t.dataset.id, e.clientX, e.clientY, { tile: t, held: false }); }
+  });
 }
 
 function baseCols(w) { return w < 600 ? 2 : w < 900 ? 3 : w < 1250 ? 4 : 5; }
@@ -795,19 +799,124 @@ function ask(title, text, buttons) {
 /* =========================================================
    MENÚ DE PULSACIÓN LARGA
    ========================================================= */
+function photoActions(p) {
+  return [
+    p.doneAt ? ['undone', 'undo', 'Devolver al feed'] : ['done', 'check', 'Hecho'],
+    ['save', 'pin', 'Guardar'],
+    ...(isPending(p) ? [['archive', 'archive', 'Archivo']] : []),
+    ...(isArchived(p) ? [['unarchive', 'undo', 'Sacar del archivo']] : []),
+    ...(p.folderId ? [['unfolder', 'folderOut', 'Sacar de la carpeta']] : []),
+    ['delete', 'trash', 'Borrar']
+  ];
+}
+async function runAction(id, a) {
+  if (a === 'done') await doDone(id);
+  else if (a === 'undone') await doUndone(id);
+  else if (a === 'delete') await doDelete(id);
+  else if (a === 'unfolder') await doUnfolder(id);
+  else if (a === 'save') openSaveSheet(id);
+  else if (a === 'archive') await doArchive(id);
+  else if (a === 'unarchive') await doUnarchive(id);
+}
+
+/* ---------- menú de bolitas (tipo Pinterest) ----------
+   Mantener pulsado: salen bolitas alrededor del dedo; deslizar hasta una y soltar la ejecuta.
+   Si se suelta sin elegir, el menú se queda abierto para tocar una bolita (o fuera para cerrar). */
+let radial = null;
+function openRadial(id, x, y, { tile = null, held = true } = {}) {
+  const p = S.byId.get(id); if (!p) return;
+  closeRadial(true);
+  const acts = photoActions(p);
+  const W = innerWidth, H = innerHeight, R = 100, M = 36;
+  // dirección: hacia el centro de la pantalla (por defecto, hacia arriba)
+  let base = Math.atan2(H / 2 - y, W / 2 - x);
+  if (Math.hypot(W / 2 - x, H / 2 - y) < 60) base = -Math.PI / 2;
+  const step = acts.length > 4 ? 0.72 : 0.8;
+  // girar el abanico hasta que todas las bolitas quepan en pantalla (lo más cerca posible de la dirección ideal)
+  const fits = bs => { for (let k = 0; k < acts.length; k++) { const an = bs + (k - (acts.length - 1) / 2) * step, px = x + Math.cos(an) * R, py = y + Math.sin(an) * R; if (px < M || px > W - M || py < M + 20 || py > H - M) return false; } return true; };
+  for (let d = 0; d <= Math.PI; d += 0.15) { if (fits(base + d)) { base += d; break; } if (fits(base - d)) { base -= d; break; } }
+  const ov = document.createElement('div');
+  ov.id = 'radial';
+  let html = '';
+  if (tile) {
+    const r = tile.getBoundingClientRect(), im = tile.querySelector('img');
+    if (im && im.src) html += `<img class="rd-lift" src="${im.src}" alt="" style="left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px">`;
+  }
+  html += `<div class="rd-origin" style="left:${x}px;top:${y}px"></div>`;
+  const pos = acts.map(([a, i, l], k) => {
+    const ang = base + (k - (acts.length - 1) / 2) * step;
+    const bx = clamp(x + Math.cos(ang) * R, M, W - M), by = clamp(y + Math.sin(ang) * R, M + 20, H - M);
+    html += `<button class="rd-b${a === 'delete' ? ' danger' : ''}" data-a="${a}" aria-label="${l}" style="left:${bx}px;top:${by}px;--dx:${x - bx}px;--dy:${y - by}px;--k:${k}">${icon(i)}<span class="rd-l">${l}</span></button>`;
+    return { a, x: bx, y: by };
+  });
+  ov.innerHTML = html;
+  document.body.appendChild(ov);
+  requestAnimationFrame(() => ov.classList.add('on'));
+  const st = { id, ov, pos, x, y, held, hot: null, openedAt: Date.now() };
+  radial = st;
+
+  const setHot = a => {
+    if (st.hot === a) return; st.hot = a;
+    ov.querySelectorAll('.rd-b').forEach(b => b.classList.toggle('hot', b.dataset.a === a));
+  };
+  const pick = (cx, cy) => {
+    if (Math.hypot(cx - x, cy - y) < 34) return null;            // aún junto al dedo
+    let best = null, bd = 1e9;
+    for (const q of pos) { const d = Math.hypot(cx - q.x, cy - q.y); if (d < bd) { bd = d; best = q; } }
+    return bd < 64 ? best.a : null;
+  };
+  const fire = a => { closeRadial(); lastLongPress = Date.now(); runAction(id, a); };
+
+  // dedo todavía apoyado: seguir el movimiento a nivel de documento
+  const onTM = e => { if (!st.held) return; e.preventDefault(); const t = e.touches[0]; if (t) setHot(pick(t.clientX, t.clientY)); };
+  const onPM = e => { if (!st.held || e.pointerType === 'touch') return; setHot(pick(e.clientX, e.clientY)); };
+  const release = () => {
+    if (!st.held) return; st.held = false;
+    lastLongPress = Date.now();
+    if (st.hot) fire(st.hot); else setHot(null);               // sin elegir: queda abierto
+  };
+  const onTE = e => { if (!e.touches.length) release(); };
+  const onPU = e => { if (e.pointerType !== 'touch') release(); };
+  document.addEventListener('touchmove', onTM, { passive: false });
+  document.addEventListener('pointermove', onPM);
+  document.addEventListener('touchend', onTE);
+  document.addEventListener('touchcancel', onTE);
+  document.addEventListener('pointerup', onPU);
+  st.off = () => {
+    document.removeEventListener('touchmove', onTM);
+    document.removeEventListener('pointermove', onPM);
+    document.removeEventListener('touchend', onTE);
+    document.removeEventListener('touchcancel', onTE);
+    document.removeEventListener('pointerup', onPU);
+  };
+
+  // modo toque (dedo ya levantado): tocar una bolita o fuera
+  let downOn = null;
+  ov.addEventListener('pointerdown', e => { if (st.held) return; e.preventDefault(); const b = e.target.closest('.rd-b'); downOn = b ? b.dataset.a : '__bg'; if (b) setHot(b.dataset.a); });
+  ov.addEventListener('pointerup', e => {
+    if (st.held || downOn === null) return;
+    const b = e.target.closest('.rd-b'), a = b ? b.dataset.a : '__bg', was = downOn; downOn = null;
+    if (a === '__bg') { if (was === '__bg') closeRadial(); else setHot(null); }
+    else if (a === was) fire(a);
+  });
+  ov.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+  ov.addEventListener('contextmenu', e => e.preventDefault());
+}
+function closeRadial(now = false) {
+  const st = radial; if (!st) return; radial = null;
+  st.off();
+  if (now) { st.ov.remove(); return; }
+  st.ov.classList.remove('on'); st.ov.classList.add('closing');
+  setTimeout(() => st.ov.remove(), 320);                        // traga el clic fantasma de iOS
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && radial) closeRadial(); });
+
 function openActions(id) {
   const p = S.byId.get(id); if (!p) return;
   const cf = p.folderId ? S.folderById.get(p.folderId) : null;
   const info = (cf ? `<span class="chipc"><span class="sw" style="--fc:${cf.color}"></span>${esc(cf.name)}</span>` : 'Por decidir') +
     (p.doneAt ? ` · Hecho el ${fmtDate(p.doneAt)}` : '');
-  const btns = [
-    p.doneAt ? ['undone', 'undo', 'Devolver al feed'] : ['done', 'check', 'Hecho'],
-    ['save', 'pin', 'Guardar en carpeta'],
-    ...(isPending(p) ? [['archive', 'archive', 'Archivo (para después)']] : []),
-    ...(isArchived(p) ? [['unarchive', 'undo', 'Sacar del archivo']] : []),
-    ...(p.folderId ? [['unfolder', 'folderOut', 'Sacar de la carpeta']] : []),
-    ['delete', 'trash', 'Borrar']
-  ];
+  const btns = photoActions(p);
   const html =
     `<div class="act-head"><img class="act-thumb" id="act-thumb" alt=""><div class="act-info">${info}</div></div>` +
     `<div class="act-grid" style="--n:${btns.length}">` +
@@ -818,14 +927,7 @@ function openActions(id) {
   getThumb(id).then(b => { if (b) { thumbUrl = URL.createObjectURL(b); const im = $('#act-thumb', panel); if (im) im.src = thumbUrl; } });
   panel.onclick = async e => {
     const b = e.target.closest('[data-a]'); if (!b) return;
-    const a = b.dataset.a; close();
-    if (a === 'done') await doDone(id);
-    else if (a === 'undone') await doUndone(id);
-    else if (a === 'delete') await doDelete(id);
-    else if (a === 'unfolder') await doUnfolder(id);
-    else if (a === 'save') openSaveSheet(id);
-    else if (a === 'archive') await doArchive(id);
-    else if (a === 'unarchive') await doUnarchive(id);
+    const a = b.dataset.a; close(); await runAction(id, a);
   };
 }
 
@@ -1578,10 +1680,20 @@ function setupViewerGestures() {
       const t = e.touches[0];
       g.mode = V.s > 1.01 ? 'pan' : 'swipe';
       g.x0 = t.clientX; g.y0 = t.clientY; g.tx0 = V.tx; g.ty0 = V.ty; g.dx = 0; g.dy = 0; g.moved = false;
+      clearTimeout(g.lpT);
+      g.lpT = setTimeout(() => {
+        if (g.moved || (g.mode !== 'swipe' && g.mode !== 'pan')) return;
+        const id = V.list[V.i]; if (!id) return;
+        g.mode = 'radial'; clearTimeout(g.tapT); g.lastTap = 0;
+        if (V.s <= 1.01) vReset(true);
+        openRadial(id, g.x0, g.y0, { held: true });
+      }, LONG_PRESS_MS);
     }
+    if (e.touches.length !== 1) clearTimeout(g.lpT);
   }, { passive: false });
 
   st.addEventListener('touchmove', e => {
+    if (g.mode === 'radial') { e.preventDefault(); return; }
     if (g.mode === 'vswipe') { const t = e.touches[0]; g.dx = t.clientX - g.x0; g.dy = t.clientY - g.y0; return; }
     e.preventDefault();
     if (g.mode === 'pinch' && e.touches.length === 2) {
@@ -1594,7 +1706,7 @@ function setupViewerGestures() {
     } else if (e.touches.length === 1) {
       const t = e.touches[0];
       const dx = t.clientX - g.x0, dy = t.clientY - g.y0;
-      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) g.moved = true;
+      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) { g.moved = true; clearTimeout(g.lpT); }
       if (g.mode === 'pan') { V.tx = g.tx0 + dx; V.ty = g.ty0 + dy; vClamp(); vApply(); }
       else if (g.mode === 'swipe') {
         g.dx = dx; g.dy = dy;
@@ -1606,6 +1718,8 @@ function setupViewerGestures() {
   }, { passive: false });
 
   st.addEventListener('touchend', e => {
+    clearTimeout(g.lpT);
+    if (g.mode === 'radial') { e.preventDefault(); if (!e.touches.length) g.mode = 'none'; return; }
     if (g.mode === 'vswipe') {
       g.mode = 'none';
       if (Math.abs(g.dx) > 80 && Math.abs(g.dx) > 2 * Math.abs(g.dy)) vGo(g.dx < 0 ? 1 : -1);
@@ -1799,7 +1913,7 @@ function bindUI() {
 
   // Visor
   $('#v-close').onclick = closeViewer;
-  $('#v-act').onclick = () => { const id = V.list[V.i]; if (id) openActions(id); };
+  $('#v-act').onclick = () => { const id = V.list[V.i]; if (!id) return; const r = $('#v-act').getBoundingClientRect(); openRadial(id, r.left + r.width / 2, r.top + r.height / 2, { held: false }); };
   $('#v-save').onclick = () => { const id = V.list[V.i]; if (id) openSaveSheet(id); };
   $('#v-noteb').onclick = () => { const id = V.list[V.i]; if (id) openNoteSheet(id); };
   $('#v-note').onclick = () => { const id = V.list[V.i]; if (id) openNoteSheet(id); };
