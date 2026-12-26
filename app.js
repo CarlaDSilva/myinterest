@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.18 · Helado de frutos rojos';
+const VERSION = '1.19 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -37,6 +37,7 @@ const ICONS = {
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
   share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
   pin: '<path d="M9 3h6l-1 6 3.5 3.5h-11L10 9z"/><path d="M12 12.5V21"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/>',
   folderOut: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 16v-6M9 12.5l3-3 3 3"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
   minus: '<path d="M5 12h14"/>',
@@ -147,7 +148,9 @@ const S = {
 };
 const saveTombs = () => Promise.all([metaSet('tombP', S.tombP), metaSet('tombF', S.tombF)]).catch(() => {});
 
-const isPending = p => !p.folderId && !p.doneAt;
+const isPending = p => !p.folderId && !p.doneAt && !p.arch;
+const isArchived = p => !!p.arch && !p.folderId && !p.doneAt;
+const archiveCount = () => S.photos.reduce((n, p) => n + (isArchived(p) && !isHidden(p) && isAvail(p) ? 1 : 0), 0);
 const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0), 0);
 const folderPhotos = (fid, done = false) => S.photos.filter(p => p.folderId === fid && (!!p.doneAt === done));
 const activeFolders = () => S.folders.filter(f => f.state === 'active');
@@ -210,8 +213,13 @@ function refreshBatch() {
 const todayLeft = () => (S.dayLimit && !S.day.unlimited) ? S.day.ids.filter(id => { const p = S.byId.get(id); return p && isPending(p) && !isHidden(p); }).length : null;
 
 const VIEWS = {
-  feed: { pred: p => !p.doneAt && !isHidden(p) && isAvail(p) && (p.folderId ? S.filters.show.includes(p.folderId)
-    : S.filters.pending && (!S.daySet || S.daySet.has(p.id))) },
+  feed: { pred: p => {
+    if (p.doneAt || isHidden(p) || !isAvail(p)) return false;
+    if (S.day && S.day.archiveMode) return isArchived(p);            // repaso del archivo tras el lote
+    if (p.folderId) return S.filters.show.includes(p.folderId);
+    if (p.arch) return !!S.filters.archive;
+    return S.filters.pending && (!S.daySet || S.daySet.has(p.id));
+  } },
   folder: { pred: p => !p.doneAt && p.folderId === S.curFolder },
   done: { pred: p => !!p.doneAt }
 };
@@ -405,7 +413,9 @@ function updateCounter() {
   const wEl = $('#waiting');
   if (wEl) { wEl.hidden = !waiting; wEl.textContent = waiting ? `${waiting.toLocaleString('es-ES')} fotos aún no se han subido desde el dispositivo donde las importaste. Irán apareciendo mientras ese dispositivo tenga la app abierta.` : ''; }
   const done = S.day && S.day.handled ? S.day.handled.length : 0;
-  if (left === null) {
+  if (S.day && S.day.archiveMode) {
+    $('#counter').innerHTML = `Archivo: <b id="count-n">${archiveCount().toLocaleString('es-ES')}</b><span class="count-total">${total.toLocaleString('es-ES')} por decidir · ${plural(done, 'gestionada', 'gestionadas')} hoy</span>`;
+  } else if (left === null) {
     $('#counter').innerHTML = `Quedan <b id="count-n">${total.toLocaleString('es-ES')}</b> por decidir` +
       (S.dayLimit && S.day && S.day.unlimited ? `<span class="count-total">Hoy sin límite · ${plural(done, 'gestionada', 'gestionadas')}</span>` : '');
   } else {
@@ -416,7 +426,7 @@ function updateCounter() {
       setTimeout(() => dayDonePopup('Fotos de hoy gestionadas'), 400);
     }
   }
-  const def = S.filters.pending && S.filters.show.length === 0;
+  const def = S.filters.pending && !S.filters.archive && S.filters.show.length === 0;
   $('#filter-dot').hidden = def;
 }
 
@@ -426,8 +436,19 @@ async function dayDonePopup(title) {
   const v = await ask(title,
     `Has gestionado las fotos diarias. Te quedan por gestionar <b>${total.toLocaleString('es-ES')}</b> fotos en total.` +
     (S.hiddenOrigins.size ? `<br>${plural(hiddenPendingCount(), 'está', 'están')} en tableros ocultos.` : ''),
-    [{ label: 'Hasta mañana', kind: 'primary', v: 'stop' }, { label: 'Seguir sin límite hoy', v: 'more' }]);
-  if (v === 'more') { S.day.unlimited = true; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); scrollTo(0, 0); }
+    [{ label: 'Hasta mañana', kind: 'primary', v: 'stop' }, ...dayNextButton()]);
+  await dayNext(v);
+}
+/* Después del lote: el archivo, en orden aleatorio. Si está vacío, seguir sin límite */
+function dayNextButton() {
+  const n = archiveCount();
+  return n ? [{ label: `Ver archivo (${n.toLocaleString('es-ES')})`, v: 'archive' }] : [{ label: 'Seguir sin límite hoy', v: 'more' }];
+}
+async function dayNext(v) {
+  if (v === 'archive') { S.day.archiveMode = true; }
+  else if (v === 'more') { S.day.unlimited = true; }
+  else return;
+  await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); scrollTo(0, 0);
 }
 /* Al entrar: resumen de ayer (una vez) o aviso si hoy ya está todo gestionado */
 let dayPopupAt = 0;
@@ -441,7 +462,7 @@ async function enterDayCheck() {
       [{ label: 'Vamos', kind: 'primary' }]);
     return;
   }
-  if (S.dayLimit && !S.day.unlimited && todayLeft() === 0 && pendingCount() > 0 && S.day.ids.length) {
+  if (S.dayLimit && !S.day.unlimited && !S.day.archiveMode && todayLeft() === 0 && pendingCount() > 0 && S.day.ids.length) {
     dayPopupAt = Date.now();
     await dayDonePopup('Ya has gestionado las de hoy');
   }
@@ -450,7 +471,9 @@ async function enterDayCheck() {
 function trackHandled(prev, now) {
   if (!S.day) return;
   if (!S.day.handled) S.day.handled = [];
-  const wasP = prev && isPending(prev), isP = now && isPending(now);
+  const wasP = prev && (isPending(prev) || isArchived(prev)), isP = now && (isPending(now) || isArchived(now));
+  if (prev && now && isPending(prev) && isArchived(now)) { const id0 = now.id; if (!S.day.handled.includes(id0)) S.day.handled.push(id0); metaSet('dayBatch', S.day).catch(() => {}); return; }
+  if (prev && now && isArchived(prev) && isPending(now)) { const k = S.day.handled.indexOf(now.id); if (k >= 0) S.day.handled.splice(k, 1); metaSet('dayBatch', S.day).catch(() => {}); return; }
   const id = (prev || now).id, i = S.day.handled.indexOf(id);
   if (wasP && !isP && i < 0) S.day.handled.push(id);
   else if (!wasP && isP && i >= 0) S.day.handled.splice(i, 1);
@@ -485,10 +508,14 @@ function updateFeedEmpty() {
   const el = $('#feed-empty');
   if (MF.items.length) { el.hidden = true; return; }
   el.hidden = false;
+  if (S.day && S.day.archiveMode) {
+    el.innerHTML = `<div class="big-ic">${icon('archive')}</div>Has repasado todo el archivo.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos.<br><button class="btn" data-act="more-today">Seguir sin límite hoy</button>`;
+    return;
+  }
   if (!S.photos.length) {
     el.innerHTML = `<div class="big-ic">${icon('image')}</div>Aún no hay fotos.<br>Empieza con unas 20 para probar.<br><button class="btn primary" data-act="import">${icon('plus')} Importar fotos</button>`;
   } else if (S.dayLimit && todayLeft() === 0 && pendingCount() > 0 && S.filters.pending && !S.filters.show.length) {
-    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has gestionado las fotos diarias.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos en total.<br><span class="muted small-text">Mañana tendrás ${S.dayLimit} nuevas.</span><br><button class="btn" data-act="more-today">Seguir sin límite hoy</button>`;
+    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has gestionado las fotos diarias.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos en total.<br><span class="muted small-text">Mañana tendrás ${S.dayLimit} nuevas.</span><br>${archiveCount() ? `<button class="btn" data-act="archive-today">Ver archivo (${archiveCount().toLocaleString('es-ES')})</button>` : `<button class="btn" data-act="more-today">Seguir sin límite hoy</button>`}`;
   } else if (pendingCount() === 0 && S.filters.pending && !S.filters.show.length) {
     el.innerHTML = `<div class="big-ic">${icon('done')}</div>No queda nada por decidir.<br>Ahora toca hacer.`;
   } else {
@@ -776,6 +803,8 @@ function openActions(id) {
   const btns = [
     p.doneAt ? ['undone', 'undo', 'Devolver al feed'] : ['done', 'check', 'Hecho'],
     ['save', 'pin', 'Guardar en carpeta'],
+    ...(isPending(p) ? [['archive', 'archive', 'Archivo (para después)']] : []),
+    ...(isArchived(p) ? [['unarchive', 'undo', 'Sacar del archivo']] : []),
     ...(p.folderId ? [['unfolder', 'folderOut', 'Sacar de la carpeta']] : []),
     ['delete', 'trash', 'Borrar']
   ];
@@ -795,6 +824,8 @@ function openActions(id) {
     else if (a === 'delete') await doDelete(id);
     else if (a === 'unfolder') await doUnfolder(id);
     else if (a === 'save') openSaveSheet(id);
+    else if (a === 'archive') await doArchive(id);
+    else if (a === 'unarchive') await doUnarchive(id);
   };
 }
 
@@ -807,7 +838,7 @@ async function restorePhotos(prevs) {
 }
 async function doMove(id, folderId) {
   const p = S.byId.get(id); const prev = { ...p };
-  p.folderId = folderId;
+  p.folderId = folderId; p.arch = null;
   trackHandled(prev, p);
   await putPhotos([p]);
   afterChange([id]);
@@ -821,9 +852,23 @@ async function doUnfolder(id) {
   await putPhotos([p]); afterChange([id]);
   toast(p.doneAt ? 'Quitada de la carpeta' : 'Vuelve a Por decidir', () => restorePhotos([prev]));
 }
+async function doArchive(id) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.arch = Date.now();
+  trackHandled(prev, p);
+  await putPhotos([p]); afterChange([id]);
+  toast('Al archivo', () => restorePhotos([prev]));
+}
+async function doUnarchive(id) {
+  const p = S.byId.get(id); const prev = { ...p };
+  p.arch = null;
+  trackHandled(prev, p);
+  await putPhotos([p]); afterChange([id]);
+  toast('Vuelve a Por decidir', () => restorePhotos([prev]));
+}
 async function doDone(id) {
   const p = S.byId.get(id); const prev = { ...p };
-  p.doneAt = Date.now();
+  p.doneAt = Date.now(); p.arch = null;
   trackHandled(prev, p);
   await putPhotos([p]); afterChange([id]);
   toast('Hecho', () => restorePhotos([prev]));
@@ -996,6 +1041,7 @@ function openFilters() {
   const draw = () => {
     const f = S.filters;
     const rows = [{ id: '__pending', name: 'Por decidir', color: null, count: pendingCount(), on: f.pending },
+      { id: '__archive', name: 'Archivo', color: null, count: archiveCount(), on: !!f.archive },
       ...sortedFolders().map(x => ({ id: x.id, name: x.name, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
     panel.innerHTML = '<div class="grab"></div>' +
       `<h3 class="sh-title">Qué ver en el feed</h3>
@@ -1010,12 +1056,13 @@ function openFilters() {
   draw();
   panel.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.b === 'all') { S.filters.pending = true; S.filters.show = S.folders.map(f => f.id); await apply(); }
-    else if (b.dataset.b === 'none') { S.filters.pending = false; S.filters.show = []; await apply(); }
+    if (b.dataset.b === 'all') { S.filters.pending = true; S.filters.archive = true; S.filters.show = S.folders.map(f => f.id); await apply(); }
+    else if (b.dataset.b === 'none') { S.filters.pending = false; S.filters.archive = false; S.filters.show = []; await apply(); }
     else if (b.dataset.solo) {
       const id = b.dataset.solo;
       S.filters.pending = id === '__pending';
-      S.filters.show = id === '__pending' ? [] : [id];
+      S.filters.archive = id === '__archive';
+      S.filters.show = (id === '__pending' || id === '__archive') ? [] : [id];
       await apply();
     }
   };
@@ -1023,6 +1070,7 @@ function openFilters() {
     const c = e.target.closest('input[data-r]'); if (!c) return;
     const id = c.dataset.r;
     if (id === '__pending') S.filters.pending = c.checked;
+    else if (id === '__archive') S.filters.archive = c.checked;
     else S.filters.show = c.checked ? [...new Set([...S.filters.show, id])] : S.filters.show.filter(x => x !== id);
     await apply();
   };
@@ -1225,7 +1273,7 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 async function exportBackup() {
-  const photos = S.photos.filter(p => p.folderId || p.doneAt || p.note).map(p => ({ name: p.name, size: p.size, folder: p.folderId || null, doneAt: p.doneAt || null, note: p.note || '' }));
+  const photos = S.photos.filter(p => p.folderId || p.doneAt || p.note || p.arch).map(p => ({ name: p.name, size: p.size, folder: p.folderId || null, doneAt: p.doneAt || null, note: p.note || '', arch: p.arch || null }));
   for (const [k, e] of Object.entries(S.pendingRestore || {})) {
     const cut = k.lastIndexOf('|');
     photos.push({ name: k.slice(0, cut), size: +k.slice(cut + 1), folder: e.folder || null, doneAt: e.doneAt || null, note: e.note || '' });
@@ -1289,7 +1337,7 @@ async function importBackup(file) {
   const byKey = new Map(), byName = new Map();
   for (const x of data.photos || []) {
     if (!x || !x.name) continue;
-    const e = { folder: x.folder ? (idMap.get(x.folder) || null) : null, doneAt: x.doneAt || null, note: x.note || '' };
+    const e = { folder: x.folder ? (idMap.get(x.folder) || null) : null, doneAt: x.doneAt || null, note: x.note || '', arch: x.arch || null };
     byKey.set(x.name + '|' + x.size, e);
     byName.set(x.name, byName.has(x.name) ? 'dup' : e);
   }
@@ -1297,7 +1345,7 @@ async function importBackup(file) {
   for (const p of S.photos) {
     let e = byKey.get(p.key);
     if (!e) { const n = byName.get(p.name); if (n && n !== 'dup') e = n; }
-    if (e) { p.folderId = e.folder; p.doneAt = e.doneAt; if (e.note) p.note = e.note; changed.push(p); matchedNames.add(p.name); }
+    if (e) { p.folderId = e.folder; p.doneAt = e.doneAt; p.arch = e.arch || null; if (e.note) p.note = e.note; changed.push(p); matchedNames.add(p.name); }
   }
   await putPhotos(changed);
   const rest = { ...(S.pendingRestore || {}) };
@@ -1678,6 +1726,8 @@ function bindUI() {
   $('#feed-empty').onclick = async e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     if (b.dataset.act === 'import') openImportChoice();
+    if (b.dataset.act === 'archive-today') { await dayNext('archive'); return; }
+    if (b.dataset.act === 'exit-archive') { S.day.archiveMode = false; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); return; }
     if (b.dataset.act === 'more-today') { S.day.unlimited = true; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); }
     if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
   };
@@ -1826,11 +1876,11 @@ function scheduleSync(ms = 4000) {
 }
 
 const encP = p => ({ i: p.id, k: p.key, t: p.type || '', v: p.kind === 'video' ? 'v' : 'i', w: p.w, h: p.h,
-  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0, o: p.origin || '', x: p.nov ? 1 : 0 });
+  f: p.folderId || null, d: p.doneAt || null, n: p.note || '', a: p.addedAt || 0, u: p.u || 0, b: p.b ? 1 : 0, o: p.origin || '', x: p.nov ? 1 : 0, r: p.arch || null });
 function decP(r) {
   const cut = r.k.lastIndexOf('|');
   const p = { id: r.i, key: r.k, name: r.k.slice(0, cut), size: +r.k.slice(cut + 1), type: r.t || '', w: r.w, h: r.h,
-    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b, origin: r.o || '', nov: !!r.x };
+    folderId: r.f || null, doneAt: r.d || null, note: r.n || '', addedAt: r.a || Date.now(), u: r.u || 0, b: !!r.b, origin: r.o || '', nov: !!r.x, arch: r.r || null };
   if (r.v === 'v') p.kind = 'video';
   return p;
 }
@@ -1985,7 +2035,7 @@ async function applyRemote(st) {
       S.photos.push(p); S.byId.set(p.id, p); S.keys.add(p.key); putP.push(p);
     } else {
       let ch = false;
-      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u, origin: d.origin || l.origin || '', nov: d.nov }); ch = true; }
+      if ((r.u || 0) > (l.u || 0)) { const d = decP(r); Object.assign(l, { folderId: d.folderId, doneAt: d.doneAt, note: d.note, w: d.w, h: d.h, u: d.u, origin: d.origin || l.origin || '', nov: d.nov, arch: d.arch }); ch = true; }
       if (r.b && !l.b) { l.b = true; ch = true; }
       if (ch) putP.push(l);
     }
