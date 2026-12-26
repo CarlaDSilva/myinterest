@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.17 · Helado de frutos rojos';
+const VERSION = '1.18 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -187,7 +187,9 @@ function refreshBatch() {
   if (!S.day.handled) S.day.handled = [];
   if (!S.dayLimit || S.day.unlimited) { S.daySet = null; metaSet('dayBatch', S.day).catch(() => {}); return; }
   // Fuera del lote: las que se han ocultado (si siguen por decidir) y las borradas
-  S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return p && !(isPending(p) && (isHidden(p) || !isAvail(p))); });
+  // Las borradas hoy siguen contando como gestionadas dentro del lote (no se rellenan con otras)
+  const handledSet = new Set(S.day.handled || []);
+  S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); if (!p) return handledSet.has(id); return !(isPending(p) && (isHidden(p) || !isAvail(p))); });
   // Si sobran (bajaste el límite), se quitan primero las aún sin decidir del final
   while (S.day.ids.length > S.dayLimit) {
     const k = [...S.day.ids].reverse().findIndex(id => isPending(S.byId.get(id)));
@@ -853,8 +855,8 @@ async function doDelete(id) {
   trackHandled(p, null);
   if (C.cache[id]) { delete C.cache[id]; saveCache(); }
   await deletePhotos([id]);
+  S.byId.delete(id);                       // antes de recalcular, para que el contador ya no la cuente
   afterChange([id], { deleted: true });
-  S.byId.delete(id);
   const canUndo = thumb && (orig || p.b);
   toast('Borrada de la app', !canUndo ? null : async () => {
     p.u = Date.now(); delete S.tombP[id]; saveTombs();
