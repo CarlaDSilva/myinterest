@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.20 · Helado de frutos rojos';
+const VERSION = '1.21 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1734,6 +1734,7 @@ function setupViewerGestures() {
       return;
     }
     if (e.touches.length) return;
+    if (g.mode === 'pan' && !g.moved) g.mode = 'swipe';      // toque sin arrastrar con la foto ampliada: cuenta como toque (doble toque = alejar)
     if (g.mode === 'pinch' || g.mode === 'pan') {
       if (V.s < 1.05) vReset(true); else { vClamp(); vApply(true); }
     } else if (g.mode === 'swipe') {
