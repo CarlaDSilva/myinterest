@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.26 · Helado de frutos rojos';
+const VERSION = '1.27 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -482,7 +482,7 @@ function dayNextButton() {
 }
 async function dayNext(v) {
   if (v === 'archive') { S.day.archiveMode = true; }
-  else if (v === 'more') { S.day.unlimited = true; }
+  else if (v === 'more') { S.day.unlimited = true; S.day.archiveMode = false; }
   else return;
   await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); scrollTo(0, 0);
 }
@@ -1996,7 +1996,7 @@ function bindUI() {
     if (b.dataset.act === 'import') openImportChoice();
     if (b.dataset.act === 'archive-today') { await dayNext('archive'); return; }
     if (b.dataset.act === 'exit-archive') { S.day.archiveMode = false; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); return; }
-    if (b.dataset.act === 'more-today') { S.day.unlimited = true; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); }
+    if (b.dataset.act === 'more-today') { await dayNext('more'); return; }   // sale también del modo archivo
     if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
   };
   $('#rem-export').onclick = exportBackup;
