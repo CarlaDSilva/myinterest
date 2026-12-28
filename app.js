@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.23 · Helado de frutos rojos';
+const VERSION = '1.24 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -156,6 +156,7 @@ const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0),
 const MAX_DEPTH = 3;                                   // Comida > Salada > Fácil
 const inFolder = (fid, p) => { const d = S.desc && S.desc.get(fid); return !!(d && p.folderId && d.has(p.folderId)); };
 const folderPhotos = (fid, done = false) => S.photos.filter(p => inFolder(fid, p) && (!!p.doneAt === done));
+const topOfId = id => { let x = id, n = 0; while (parentOf(x) && n++ < 9) x = parentOf(x); return x; };
 const parentOf = id => (S.par && S.par.get(id)) || null;
 const isTop = f => !parentOf(f.id);
 const activeFolders = () => S.folders.filter(f => f.state === 'active' && isTop(f));
@@ -1709,12 +1710,25 @@ function openSaveSheet(id) {
      <div class="search-box">${icon('search')}<input class="inp" id="sv-q" type="search" placeholder="Buscar carpeta" autocomplete="off" enterkeyhint="done"></div>
      <div class="folder-list" id="sv-list"></div>`);
   const q = $('#sv-q', panel), list = $('#sv-list', panel);
+  let open = null, lpT = null, lpFired = 0, lx = 0, ly = 0;
+  list.addEventListener('pointerdown', e => {
+    const b = e.target.closest('[data-f]'); if (!b || b.dataset.f.startsWith('__')) return;
+    const top = topOfId(b.dataset.f);
+    if (!top || S.desc.get(top).size < 2) return;
+    lx = e.clientX; ly = e.clientY; clearTimeout(lpT);
+    lpT = setTimeout(() => { lpT = null; lpFired = Date.now(); open = open === top ? null : top; draw(); }, LONG_PRESS_MS);
+  });
+  list.addEventListener('pointermove', e => { if (lpT && Math.hypot(e.clientX - lx, e.clientY - ly) > 10) { clearTimeout(lpT); lpT = null; } });
+  ['pointerup', 'pointercancel'].forEach(n => list.addEventListener(n, () => { clearTimeout(lpT); lpT = null; }));
+  list.addEventListener('contextmenu', e => e.preventDefault());
   const draw = () => {
     const raw = q.value.trim(), nq = normTxt(raw);
-    const fs = treeList().filter(({ f }) => !nq || normTxt(pathName(f)).includes(nq));
+    // sin buscar: solo carpetas principales; mantener pulsada una abre todos sus subtableros (solo los de ella)
+    const fs = treeList().filter(({ f, d }) => nq ? normTxt(pathName(f)).includes(nq) : (d === 0 || (open && S.desc.get(open).has(f.id))));
     let h = (p.folderId && (!nq || normTxt('por decidir inicio home').includes(nq)))
       ? `<button class="frow home" data-f="__home">${icon('grid')}<span class="fname">Por decidir (inicio)</span></button>` : '';
-    h += fs.map(({ f, d }) => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span>${f.state === 'active' && !d ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
+    h += fs.map(({ f, d }) => { const nk = S.desc.get(f.id).size - 1, isOpen = open === f.id; return `<button class="frow ${f.id === p.folderId ? 'cur' : ''} ${isOpen ? 'open' : ''}" data-f="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span>${f.state === 'active' && !d ? '<span class="chip">Activa</span>' : ''}${!nq && !d && nk ? `<span class="subn">${isOpen ? '▾' : '▸'} ${nk}</span>` : ''}</button>`; }).join('');
+    if (!nq && S.folders.some(f => !isTop(f))) h = `<p class="muted small-text">Mantén pulsada una carpeta para ver sus subtableros.</p>` + h;
     if (raw && !S.folders.some(f => normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
     if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
     if (raw && !fs.length && !h) h = '<p class="muted">Sin resultados.</p>';
@@ -1726,6 +1740,7 @@ function openSaveSheet(id) {
   q.addEventListener('focus', () => setTimeout(fitSheetToKeyboard, 350));
   panel.onclick = async e => {
     const b = e.target.closest('[data-f]'); if (!b) return;
+    if (Date.now() - lpFired < 600) return;              // fue una pulsación larga: solo abre/cierra
     const f = b.dataset.f;
     if (f === '__home') { close(); await doUnfolder(id); }
     else if (f === '__create') {

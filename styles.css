@@ -470,3 +470,7 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .subchip.add { border-style: dashed; background: transparent; }
 .subchip .ic { font-size: 18px; }
 .frow[style*="--ind"], .crow[style*="--ind"] { margin-left: calc(var(--ind) * 22px); }
+
+.frow .subn { color: var(--muted, #b8a6ae); font-size: 16px; white-space: nowrap; }
+.frow.open { background: var(--surface); }
+#sv-list .frow { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
