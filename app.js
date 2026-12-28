@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.21 · Helado de frutos rojos';
+const VERSION = '1.22 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -142,6 +142,7 @@ const S = {
   importing: false, reloadPending: false,
   size: 0,                 // + = fotos más grandes (menos columnas)
   activeLimit: DEFAULT_LIMIT,
+  par: new Map(), kids: new Map(), desc: new Map(),
   tombP: {}, tombF: {},    // borrados con su hora (para sincronizar)
   forgetAt: 0, settingsU: 0,
   dayLimit: 50, hiddenOrigins: new Set(), day: null, daySet: null
@@ -152,11 +153,41 @@ const isPending = p => !p.folderId && !p.doneAt && !p.arch;
 const isArchived = p => !!p.arch && !p.folderId && !p.doneAt;
 const archiveCount = () => S.photos.reduce((n, p) => n + (isArchived(p) && !isHidden(p) && isAvail(p) ? 1 : 0), 0);
 const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0), 0);
-const folderPhotos = (fid, done = false) => S.photos.filter(p => p.folderId === fid && (!!p.doneAt === done));
-const activeFolders = () => S.folders.filter(f => f.state === 'active');
-const sortedFolders = () => [...S.folders].sort((a, b) =>
-  (a.state === b.state ? 0 : a.state === 'active' ? -1 : 1) || a.name.localeCompare(b.name, 'es'));
-function indexFolders() { S.folderById = new Map(S.folders.map(f => [f.id, f])); }
+const MAX_DEPTH = 3;                                   // Comida > Salada > Fácil
+const inFolder = (fid, p) => { const d = S.desc && S.desc.get(fid); return !!(d && p.folderId && d.has(p.folderId)); };
+const folderPhotos = (fid, done = false) => S.photos.filter(p => inFolder(fid, p) && (!!p.doneAt === done));
+const parentOf = id => (S.par && S.par.get(id)) || null;
+const isTop = f => !parentOf(f.id);
+const activeFolders = () => S.folders.filter(f => f.state === 'active' && isTop(f));
+const byName = (a, b) => a.name.localeCompare(b.name, 'es');
+const sortedFolders = () => treeList().map(x => x.f);
+const kidsOf = id => (S.kids.get(id) || []).map(k => S.folderById.get(k)).filter(Boolean).sort(byName);
+const depthOf = id => { let d = 1, x = parentOf(id); while (x && d < 9) { d++; x = parentOf(x); } return d; };
+const heightOf = id => 1 + Math.max(0, ...kidsOf(id).map(k => heightOf(k.id)));
+const ancestors = id => { const a = []; let x = parentOf(id); while (x && a.length < 9) { const f = S.folderById.get(x); if (!f) break; a.unshift(f); x = parentOf(x); } return a; };
+const pathName = f => [...ancestors(f.id), f].map(x => x.name).join(' › ');
+/* Lista en orden de árbol: principales (activas primero) y debajo sus subtableros */
+function treeList() {
+  const out = [];
+  const walk = (f, d) => { out.push({ f, d }); kidsOf(f.id).forEach(k => walk(k, d + 1)); };
+  S.folders.filter(isTop).sort((a, b) => (a.state === b.state ? 0 : a.state === 'active' ? -1 : 1) || byName(a, b)).forEach(f => walk(f, 0));
+  return out;
+}
+function indexFolders() {
+  S.folderById = new Map(S.folders.map(f => [f.id, f]));
+  // padre válido: existe, sin bucles y sin pasar de MAX_DEPTH niveles
+  S.par = new Map();
+  for (const f of S.folders) {
+    let ok = !!(f.parentId && f.parentId !== f.id && S.folderById.has(f.parentId));
+    if (ok) { const seen = new Set([f.id]); let x = f.parentId, d = 1; while (x) { if (seen.has(x) || ++d > MAX_DEPTH) { ok = false; break; } seen.add(x); const px = S.folderById.get(x); x = px && px.parentId && S.folderById.has(px.parentId) ? px.parentId : null; } }
+    if (ok) S.par.set(f.id, f.parentId);
+  }
+  S.kids = new Map();
+  for (const [id, pid] of S.par) { if (!S.kids.has(pid)) S.kids.set(pid, []); S.kids.get(pid).push(id); }
+  S.desc = new Map();
+  const collect = (id, set) => { set.add(id); (S.kids.get(id) || []).forEach(k => collect(k, set)); return set; };
+  for (const f of S.folders) S.desc.set(f.id, collect(f.id, new Set()));
+}
 function sortPhotos() { S.photos.sort((a, b) => (a.addedAt - b.addedAt) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); }
 const saveFilters = () => metaSet('filters', S.filters);
 const saveDeleted = () => metaSet('deletedKeys', [...S.deletedKeys]);
@@ -216,11 +247,11 @@ const VIEWS = {
   feed: { pred: p => {
     if (p.doneAt || isHidden(p) || !isAvail(p)) return false;
     if (S.day && S.day.archiveMode) return isArchived(p);            // repaso del archivo tras el lote
-    if (p.folderId) return S.filters.show.includes(p.folderId);
+    if (p.folderId) { let x = p.folderId, n = 0; while (x && n++ < 9) { if (S.filters.show.includes(x)) return true; x = parentOf(x); } return false; }
     if (p.arch) return !!S.filters.archive;
     return S.filters.pending && (!S.daySet || S.daySet.has(p.id));
   } },
-  folder: { pred: p => !p.doneAt && p.folderId === S.curFolder },
+  folder: { pred: p => !p.doneAt && inFolder(S.curFolder, p) },
   done: { pred: p => !!p.doneAt }
 };
 
@@ -542,12 +573,12 @@ function renderFolders() {
       <div class="fcover" ${cover ? `data-cover="${cover.id}"` : ''}></div>
       <div class="fbody">
         <div class="fname-l">${esc(f.name)}</div>
-        <div class="fmeta">${plural(ph.length, 'foto', 'fotos')}${dn ? ` · ${dn} ${dn === 1 ? 'hecha' : 'hechas'}` : ''}</div>
+        <div class="fmeta">${plural(ph.length, 'foto', 'fotos')}${dn ? ` · ${dn} ${dn === 1 ? 'hecha' : 'hechas'}` : ''}${kidsOf(f.id).length ? ` · ${plural(S.desc.get(f.id).size - 1, 'subtablero', 'subtableros')}` : ''}</div>
         ${f.next ? `<div class="fnext"><b>Lo próximo:</b> ${esc(f.next)}</div>` : ''}
       </div></button>`;
   };
-  const act = S.folders.filter(f => f.state === 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  const some = S.folders.filter(f => f.state !== 'active').sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const act = S.folders.filter(f => isTop(f) && f.state === 'active').sort(byName);
+  const some = S.folders.filter(f => isTop(f) && f.state !== 'active').sort(byName);
   el.innerHTML =
     `<h2 class="sec">Activas <span class="muted">${act.length}/${S.activeLimit}</span></h2>` +
     (act.length ? `<div class="fgrid">${act.map(card).join('')}</div>` : `<p class="muted">Ninguna carpeta activa.</p>`) +
@@ -571,11 +602,27 @@ function renderFolder(keep = false) {
   $('#fd-note').value = f.note || '';
   autoGrow($('#fd-note'));
   $$('#fd-state button').forEach(b => b.classList.toggle('on', b.dataset.s === f.state));
+  $('#fd-state').hidden = !isTop(f);
+  const anc = ancestors(f.id);
+  $('#fd-crumbs').hidden = !anc.length;
+  $('#fd-crumbs').innerHTML = anc.map(a => `<button data-go="${a.id}">${esc(a.name)}</button><span class="sep">›</span>`).join('') + `<span class="here">${esc(f.name)}</span>`;
+  renderSubs(f);
   const items = S.photos.filter(VIEWS.folder.pred).map(p => p.id);
   MD.set(items, keep ? MD.idx : 0);
   S.dirty.folder = false;
   updateFolderCount();
   if (keep) scrollTo(0, y);
+}
+function renderSubs(f) {
+  const kids = kidsOf(f.id), d = depthOf(f.id);
+  const canAdd = d < MAX_DEPTH;
+  $('#fd-subs').innerHTML =
+    (kids.length || canAdd ? `<div class="field-label">Subtableros</div>` : '') +
+    `<div class="subs">` +
+    kids.map(k => `<button class="subchip" data-sub="${k.id}" style="--fc:${k.color}"><span class="sw"></span><span>${esc(k.name)}</span><span class="muted">${folderPhotos(k.id).length}</span></button>`).join('') +
+    (canAdd ? `<button class="subchip add" data-sub="__new">${icon('plus')}<span>Subtablero</span></button>` : '') +
+    `<button class="subchip add" data-sub="__move">${icon('folder')}<span>Mover</span></button>` +
+    `</div>`;
 }
 function updateFolderCount() {
   const f = S.folderById.get(S.curFolder); if (!f) return;
@@ -1053,27 +1100,28 @@ async function setActive(f) {
   return true;
 }
 
-async function createFolder(name, color, wantActive) {
-  const f = { id: uid(), name, color, note: '', next: '', state: 'someday', createdAt: Date.now() };
+async function createFolder(name, color, wantActive, parentId = null) {
+  const f = { id: uid(), name, color, note: '', next: '', state: 'someday', createdAt: Date.now(), parentId: parentId || null };
   S.folders.push(f); indexFolders();
   await putFolders([f]);
-  if (wantActive) await setActive(f);
+  if (wantActive && !parentId) await setActive(f);
   refreshSuggestions();
   return f;
 }
 
-function newFolderDialog() {
+function newFolderDialog(parentId = null) {
   return new Promise(res => {
     let done = false;
     const finish = v => { if (!done) { done = true; res(v); } };
-    let color = nextColor();
+    const parent = parentId ? S.folderById.get(parentId) : null;
+    let color = parent ? parent.color : nextColor();
     let state = activeFolders().length < S.activeLimit ? 'active' : 'someday';
     refreshSuggestions();
     const { panel, close } = openSheet(
-      `<h3 class="sh-title">Nueva carpeta</h3>
+      `<h3 class="sh-title">${parent ? `Nuevo subtablero en «${esc(parent.name)}»` : 'Nueva carpeta'}</h3>
        <input class="inp" id="nf-name" placeholder="Nombre" list="sug-words" autocomplete="off" maxlength="40">
        <div class="swatches">${COLORS.map(c => `<button class="swb" data-c="${c.c}" style="--fc:${c.c}" aria-label="${c.n}"></button>`).join('')}</div>
-       <div class="seg" id="nf-state"><button data-s="active">Activa</button><button data-s="someday">Algún día</button></div>
+       ${parent ? '' : `<div class="seg" id="nf-state"><button data-s="active">Activa</button><button data-s="someday">Algún día</button></div>`}
        <div class="sh-btns"><button class="btn primary" data-b="ok">Crear</button><button class="btn" data-b="cancel">Cancelar</button></div>`,
       { onClose: () => finish(null) });
     const paint = () => {
@@ -1092,7 +1140,7 @@ function newFolderDialog() {
         if (!name) { $('#nf-name', panel).focus(); return; }
         done = true;          // que cerrar la hoja no devuelva "nada"
         close();
-        const f = await createFolder(name, color, state === 'active');
+        const f = await createFolder(name, color, state === 'active', parentId);
         res(f);
       }
     };
@@ -1110,24 +1158,52 @@ function colorDialog(f) {
 }
 
 async function deleteFolder(f) {
-  const ids = S.photos.filter(p => p.folderId === f.id);
+  const sub = [...S.desc.get(f.id)], subSet = new Set(sub);
+  const parent = S.folderById.get(parentOf(f.id));
+  const ids = S.photos.filter(p => p.folderId && subSet.has(p.folderId));
+  const nSub = sub.length - 1;
+  const dest = parent ? `a «${esc(parent.name)}»` : 'a Por decidir';
   const ok = await ask(`Borrar «${f.name}»`,
-    `La carpeta y su nota desaparecen. ${ids.length ? `Sus ${plural(ids.length, 'foto vuelve', 'fotos vuelven')} a Por decidir (las de Hechos siguen en Hechos).` : ''} Las fotos no se borran.`,
-    [{ label: 'Borrar carpeta', kind: 'danger', v: true }, { label: 'Cancelar', v: false }]);
+    `${nSub ? `Se borran también sus ${plural(nSub, 'subtablero', 'subtableros')}. ` : ''}La carpeta y su nota desaparecen. ${ids.length ? `${ids.length === 1 ? 'Su foto pasa' : `Sus ${ids.length.toLocaleString('es-ES')} fotos pasan`} ${dest} (las de Hechos siguen en Hechos).` : ''} Las fotos no se borran.`,
+    [{ label: nSub ? 'Borrar todo' : 'Borrar carpeta', kind: 'danger', v: true }, { label: 'Cancelar', v: false }]);
   if (!ok) return;
-  const prevF = { ...f }, prevP = ids.map(p => ({ ...p }));
-  ids.forEach(p => { p.folderId = null; });
+  const prevF = sub.map(id => ({ ...S.folderById.get(id) })), prevP = ids.map(p => ({ ...p }));
+  ids.forEach(p => { p.folderId = parent ? parent.id : null; });
   await putPhotos(ids);
-  await delFolderDB(f.id);
-  S.folders = S.folders.filter(x => x.id !== f.id); indexFolders();
-  const wasShown = S.filters.show.includes(f.id);
-  S.filters.show = S.filters.show.filter(x => x !== f.id); await saveFilters();
-  markAllDirty(); showTab('folders'); updateCounter();
-  toast('Carpeta borrada', async () => {
-    delete S.tombF[prevF.id]; S.folders.push(prevF); indexFolders(); await putFolders([prevF]);
-    if (wasShown) { S.filters.show.push(prevF.id); await saveFilters(); }
+  for (const id of sub) await delFolderDB(id);
+  S.folders = S.folders.filter(x => !subSet.has(x.id)); indexFolders();
+  const wasShown = S.filters.show.filter(x => subSet.has(x));
+  S.filters.show = S.filters.show.filter(x => !subSet.has(x)); await saveFilters();
+  markAllDirty(); if (parent) openFolder(parent.id); else showTab('folders'); updateCounter();
+  toast(nSub ? 'Carpeta y subtableros borrados' : 'Carpeta borrada', async () => {
+    prevF.forEach(x => { delete S.tombF[x.id]; S.folders.push(x); }); indexFolders(); await putFolders(prevF);
+    if (wasShown.length) { S.filters.show.push(...wasShown); await saveFilters(); }
     await restorePhotos(prevP);
   });
+}
+
+/* Mover una carpeta dentro de otra (o sacarla a principal) */
+function moveFolderDialog(f) {
+  const own = S.desc.get(f.id), h = heightOf(f.id), cur = parentOf(f.id);
+  const opts = treeList().filter(({ f: t }) => !own.has(t.id) && depthOf(t.id) + h <= MAX_DEPTH);
+  const { panel, close } = openSheet(
+    `<h3 class="sh-title">Mover «${esc(f.name)}» a</h3>
+     <div class="folder-list">
+       <button class="frow ${!cur ? 'cur' : ''}" data-t="__top">${icon('grid')}<span class="fname">Carpeta principal</span></button>
+       ${opts.map(({ f: t, d }) => `<button class="frow ${t.id === cur ? 'cur' : ''}" data-t="${t.id}" style="--ind:${d}"><span class="sw" style="--fc:${t.color}"></span><span class="fname">${esc(t.name)}</span></button>`).join('')}
+     </div>
+     ${h > 1 ? `<p class="muted small-text">Solo salen los sitios donde cabe con sus subtableros (máximo ${MAX_DEPTH} niveles).</p>` : ''}`);
+  panel.onclick = async e => {
+    const b = e.target.closest('[data-t]'); if (!b) return;
+    const to = b.dataset.t === '__top' ? null : b.dataset.t;
+    close();
+    if (to === cur) return;
+    const wasTop = !cur;
+    f.parentId = to; f.state = 'someday';
+    await putFolders([f]); indexFolders();
+    markAllDirty(); renderFolder(true); updateCounter();
+    toast(to ? `Movida a «${S.folderById.get(to).name}»` : (wasTop ? 'Movida' : 'Ahora es carpeta principal (Algún día)'));
+  };
 }
 
 /* Guardado automático de los campos de la carpeta */
@@ -1144,11 +1220,11 @@ function openFilters() {
     const f = S.filters;
     const rows = [{ id: '__pending', name: 'Por decidir', color: null, count: pendingCount(), on: f.pending },
       { id: '__archive', name: 'Archivo', color: null, count: archiveCount(), on: !!f.archive },
-      ...sortedFolders().map(x => ({ id: x.id, name: x.name, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
+      ...treeList().map(({ f: x, d }) => ({ id: x.id, name: x.name, d, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
     panel.innerHTML = '<div class="grab"></div>' +
       `<h3 class="sh-title">Qué ver en el feed</h3>
        <div class="sh-btns two"><button class="btn" data-b="all">Seleccionar todo</button><button class="btn" data-b="none">Deseleccionar todo</button></div>
-       <div class="checks">${rows.map(r => `<div class="crow">
+       <div class="checks">${rows.map(r => `<div class="crow" style="--ind:${r.d || 0}">
          <label class="chk"><input type="checkbox" data-r="${r.id}" ${r.on ? 'checked' : ''}>
          <span class="sw ${r.color ? '' : 'pending'}" ${r.color ? `style="--fc:${r.color}"` : ''}></span>
          <span class="fname">${esc(r.name)}</span><span class="muted">${r.count.toLocaleString('es-ES')}</span></label>
@@ -1382,7 +1458,7 @@ async function exportBackup() {
   }
   const data = {
     app: 'MyInterest', format: 1, version: VERSION, exportedAt: new Date().toISOString(),
-    folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt })),
+    folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt, parentId: parentOf(f.id) })),
     photos, deleted: [...S.deletedKeys], settings: { activeLimit: S.activeLimit }
   };
   const name = `myinterest-copia-${todayStr()}.json`;
@@ -1420,7 +1496,7 @@ async function importBackup(file) {
   // Carpetas
   const idMap = new Map(); const touched = [];
   for (const bf of data.folders) {
-    let f = S.folderById.get(bf.id) || S.folders.find(x => x.name.toLowerCase() === String(bf.name || '').toLowerCase());
+    let f = S.folderById.get(bf.id) || (!bf.parentId ? S.folders.find(x => !x.parentId && x.name.toLowerCase() === String(bf.name || '').toLowerCase()) : null);
     if (!f) { f = { id: bf.id || uid(), createdAt: bf.createdAt || Date.now() }; S.folders.push(f); }
     Object.assign(f, {
       name: String(bf.name || 'Sin nombre').slice(0, 40),
@@ -1429,6 +1505,8 @@ async function importBackup(file) {
     });
     idMap.set(bf.id, f.id); touched.push(f);
   }
+  for (const bf of data.folders) { const f = S.folderById.get(idMap.get(bf.id)) || S.folders.find(x => x.id === idMap.get(bf.id)); if (f) f.parentId = (bf.parentId && idMap.get(bf.parentId)) || null; }
+  indexFolders();
   let demoted = 0;
   const act = activeFolders();
   if (act.length > S.activeLimit) act.slice(S.activeLimit).forEach(f => { f.state = 'someday'; demoted++; });
@@ -1602,10 +1680,10 @@ function openSaveSheet(id) {
   const q = $('#sv-q', panel), list = $('#sv-list', panel);
   const draw = () => {
     const raw = q.value.trim(), nq = normTxt(raw);
-    const fs = sortedFolders().filter(f => !nq || normTxt(f.name).includes(nq));
+    const fs = treeList().filter(({ f }) => !nq || normTxt(pathName(f)).includes(nq));
     let h = (p.folderId && (!nq || normTxt('por decidir inicio home').includes(nq)))
       ? `<button class="frow home" data-f="__home">${icon('grid')}<span class="fname">Por decidir (inicio)</span></button>` : '';
-    h += fs.map(f => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(f.name)}</span>${f.state === 'active' ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
+    h += fs.map(({ f, d }) => `<button class="frow ${f.id === p.folderId ? 'cur' : ''}" data-f="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span>${f.state === 'active' && !d ? '<span class="chip">Activa</span>' : ''}</button>`).join('');
     if (raw && !S.folders.some(f => normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
     if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
     if (raw && !fs.length && !h) h = '<p class="muted">Sin resultados.</p>';
@@ -1852,7 +1930,15 @@ function bindUI() {
   // Carpetas
   $('#btn-new-folder').onclick = async () => { const f = await newFolderDialog(); if (f) renderFolders(); };
   $('#folders-list').onclick = e => { const c = e.target.closest('[data-f]'); if (c) openFolder(c.dataset.f); };
-  $('#fd-back').onclick = () => showTab('folders');
+  $('#fd-back').onclick = () => { const pid = parentOf(S.curFolder); if (pid) openFolder(pid); else showTab('folders'); };
+  $('#fd-crumbs').onclick = e => { const b = e.target.closest('[data-go]'); if (b) openFolder(b.dataset.go); };
+  $('#fd-subs').onclick = async e => {
+    const b = e.target.closest('[data-sub]'); if (!b) return;
+    const f = S.folderById.get(S.curFolder); if (!f) return;
+    if (b.dataset.sub === '__new') { const nf = await newFolderDialog(f.id); if (nf) renderSubs(f); }
+    else if (b.dataset.sub === '__move') moveFolderDialog(f);
+    else openFolder(b.dataset.sub);
+  };
   $('#fd-color').onclick = () => { const f = S.folderById.get(S.curFolder); if (f) colorDialog(f); };
   $('#fd-delete').onclick = () => { const f = S.folderById.get(S.curFolder); if (f) deleteFolder(f); };
   $('#fd-name').addEventListener('input', () => debounceSave('name', async () => {
@@ -1999,7 +2085,7 @@ function decP(r) {
   if (r.v === 'v') p.kind = 'video';
   return p;
 }
-const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0 });
+const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0, parentId: f.parentId || null });
 
 /* Sincronizar (v2): 1) enviar cambios  2) recibir cambios  3) de vez en cuando, subir una foto fija */
 const PUSH_CHUNK = 700;      // fotos por envío

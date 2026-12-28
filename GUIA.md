@@ -1,4 +1,4 @@
-# MyInterest 1.21 · Helado de frutos rojos — Guía
+# MyInterest 1.22 · Helado de frutos rojos — Guía
 
 ## 1. Los archivos
 
@@ -67,6 +67,7 @@ Marca cada punto:
 6. Filtros → *Seleccionar todo*: la foto de "Prueba" aparece con borde de su color. *Deseleccionar todo* → el feed se vacía. Toca *Solo* en "Por decidir" para volver.
 7. Crea 3 carpetas más y ponlas en *Activa*: en la cuarta, la app te obliga a pasar otra a *Algún día* (el máximo, 3 por defecto, se cambia en Ajustes).
 8. Abre una carpeta, escribe una nota y "Lo próximo". Sal de la app, ciérrala del todo y vuelve: debe seguir escrito.
+8b. Subtableros: dentro de "Prueba", toca *+ Subtablero* y crea "Dulce"; dentro de "Dulce" crea "Fácil". Arriba salen las migas (Prueba › Dulce) y no se puede crear un cuarto nivel. Guarda una foto en "Fácil": se ve en Fácil, en Dulce y en Prueba. Con *Mover* puedes llevar un subtablero a otra carpeta o sacarlo a principal. Solo las carpetas principales cuentan para el máximo de activas.
 9. Pestaña Hechos: aparece la foto con su fecha.
 10. Toca una foto: se abre grande. Abajo tienes nota (lápiz), guardar en carpeta (chincheta) y guardar en el iPhone (compartir). Pellizca para hacer zoom, toca dos veces para ampliar, desliza a los lados para pasar y hacia abajo para cerrar.
 11. Ajustes → *Exportar* → *Guardar en Archivos*.

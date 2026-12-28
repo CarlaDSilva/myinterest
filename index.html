@@ -73,10 +73,12 @@
       <button id="fd-delete" class="icon-btn ghost" aria-label="Borrar carpeta"><span data-i="trash"></span></button>
     </header>
     <div class="pad folder-head">
+      <div class="crumbs" id="fd-crumbs" hidden></div>
       <div class="seg" id="fd-state">
         <button data-s="active">Activa</button>
         <button data-s="someday">Algún día</button>
       </div>
+      <div id="fd-subs"></div>
       <label class="field-label" for="fd-next">Lo próximo que voy a hacer</label>
       <input id="fd-next" class="inp" maxlength="120" list="sug-words" autocomplete="off" placeholder="Opcional">
       <label class="field-label" for="fd-note">Nota de carpeta</label>

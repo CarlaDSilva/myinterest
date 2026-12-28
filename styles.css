@@ -458,3 +458,15 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .rd-l { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); white-space: nowrap;
   background: rgba(20,14,18,.92); color: #fff; font-size: 16px; padding: 4px 10px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .12s; }
 .rd-b.hot .rd-l { opacity: 1; }
+
+/* subtableros */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 10px; font-size: 16px; }
+.crumbs button { background: none; border: 0; padding: 4px 2px; color: var(--accent); font: inherit; }
+.crumbs .sep, .crumbs .here { color: var(--muted, #b8a6ae); }
+.subs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.subchip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 14px; border-radius: 22px;
+  background: var(--surface); border: 1px solid var(--line); color: inherit; font: inherit; font-size: 16px; }
+.subchip .sw { width: 12px; height: 12px; border-radius: 50%; background: var(--fc); }
+.subchip.add { border-style: dashed; background: transparent; }
+.subchip .ic { font-size: 18px; }
+.frow[style*="--ind"], .crow[style*="--ind"] { margin-left: calc(var(--ind) * 22px); }
