@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.27 · Helado de frutos rojos';
+const VERSION = '1.28 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1638,6 +1638,7 @@ async function vLoad() {
   vReset();
   $('#v-count').textContent = `${(V.i + 1).toLocaleString('es-ES')} / ${V.list.length.toLocaleString('es-ES')}`;
   vShowNote();
+  vShowOrigin(id);
   const img = vImg(), vid = $('#v-vid');
   const p = S.byId.get(id);
   V.isVideo = !!(p && p.kind === 'video');
@@ -1687,10 +1688,19 @@ function viewerAfterChange(ids, deleted) {
     const at = V.list.indexOf(id);
     if (at >= 0 && !ok) { V.list.splice(at, 1); if (at < V.i) V.i--; changed = true; }
   }
-  if (!changed) return;
+  if (!changed) { if (cur && ids.includes(cur)) vShowOrigin(cur); return; }
   if (!V.list.length) { closeViewer(); return; }
   if (V.list[V.i] !== cur || !V.list.includes(cur)) { V.i = clamp(V.i, 0, V.list.length - 1); vLoad(); }
   else $('#v-count').textContent = `${V.i + 1} / ${V.list.length}`;
+}
+/* Carpeta de origen (tablero de Pinterest) y, si está guardada, dónde */
+function vShowOrigin(id) {
+  const p = S.byId.get(id), el = $('#v-origin');
+  const parts = [];
+  if (p && p.origin) parts.push(esc(p.origin));
+  const f = p && p.folderId && S.folderById.get(p.folderId);
+  if (f && S.view !== 'folder') parts.push(`<span class="v-saved">${icon('pin')}${esc(pathName(f))}</span>`);
+  el.innerHTML = parts.join(' · '); el.hidden = !parts.length;
 }
 function vShowNote() {
   const p = S.byId.get(V.list[V.i]); const el = $('#v-note');

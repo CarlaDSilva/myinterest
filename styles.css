@@ -474,3 +474,9 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 .frow .subn { color: var(--muted, #b8a6ae); font-size: 16px; white-space: nowrap; }
 .frow.open { background: var(--surface); }
 #sv-list .frow { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+/* visor: de qué carpeta viene */
+.v-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+#v-origin { font-size: 16px; color: rgba(255,255,255,.72); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
+#v-origin .v-saved { display: inline-flex; align-items: center; gap: 3px; }
+#v-origin .v-saved svg { width: 15px; height: 15px; }
