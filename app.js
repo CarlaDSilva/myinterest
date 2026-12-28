@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.24 · Helado de frutos rojos';
+const VERSION = '1.25 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1729,7 +1729,8 @@ function openSaveSheet(id) {
       ? `<button class="frow home" data-f="__home">${icon('grid')}<span class="fname">Por decidir (inicio)</span></button>` : '';
     h += fs.map(({ f, d }) => { const nk = S.desc.get(f.id).size - 1, isOpen = open === f.id; return `<button class="frow ${f.id === p.folderId ? 'cur' : ''} ${isOpen ? 'open' : ''}" data-f="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span>${f.state === 'active' && !d ? '<span class="chip">Activa</span>' : ''}${!nq && !d && nk ? `<span class="subn">${isOpen ? '▾' : '▸'} ${nk}</span>` : ''}</button>`; }).join('');
     if (!nq && S.folders.some(f => !isTop(f))) h = `<p class="muted small-text">Mantén pulsada una carpeta para ver sus subtableros.</p>` + h;
-    if (raw && !S.folders.some(f => normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
+    if (raw && !S.folders.some(f => isTop(f) && normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
+    if (raw && S.folders.some(f => depthOf(f.id) < MAX_DEPTH)) h += `<button class="frow" data-f="__createIn">${icon('folder')}<span class="fname">Crear «${esc(raw)}» como subtablero de…</span></button>`;
     if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
     if (raw && !fs.length && !h) h = '<p class="muted">Sin resultados.</p>';
     list.innerHTML = h;
@@ -1747,10 +1748,37 @@ function openSaveSheet(id) {
       const name = q.value.trim().slice(0, 40); close();
       const nf = await createFolder(name, nextColor(), false);
       await doMove(id, nf.id);
+    } else if (f === '__createIn') {
+      const name = q.value.trim().slice(0, 40); close();
+      const par = await pickParentDialog(name); if (!par) return;
+      const nf = await createFolder(name, par.color, false, par.id);
+      await doMove(id, nf.id);
     } else if (f === '__new') {
       close(); const nf = await newFolderDialog(); if (nf) await doMove(id, nf.id);
     } else { close(); if (f !== p.folderId) await doMove(id, f); }
   };
+}
+
+/* Elegir dentro de qué carpeta va un subtablero nuevo (solo donde cabe un nivel más) */
+function pickParentDialog(name) {
+  return new Promise(res => {
+    let done = false;
+    const opts = treeList().filter(({ f }) => depthOf(f.id) < MAX_DEPTH);
+    const { panel, close } = openSheet(
+      `<h3 class="sh-title">«${esc(name)}» dentro de</h3>
+       <div class="search-box">${icon('search')}<input class="inp" id="pp-q" type="search" placeholder="Buscar carpeta" autocomplete="off" enterkeyhint="done"></div>
+       <div class="folder-list" id="pp-list"></div>`, { onClose: () => { if (!done) { done = true; res(null); } } });
+    const q = $('#pp-q', panel), list = $('#pp-list', panel);
+    const draw = () => {
+      const nq = normTxt(q.value);
+      const fs = opts.filter(({ f }) => !nq || normTxt(pathName(f)).includes(nq));
+      list.innerHTML = fs.map(({ f, d }) => `<button class="frow" data-p="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span></button>`).join('') || '<p class="muted">Sin resultados.</p>';
+    };
+    draw();
+    q.addEventListener('input', draw); q.addEventListener('keyup', draw);
+    q.addEventListener('focus', () => setTimeout(fitSheetToKeyboard, 350));
+    panel.onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; done = true; close(); res(S.folderById.get(b.dataset.p)); };
+  });
 }
 
 /* Nota de una foto concreta */
