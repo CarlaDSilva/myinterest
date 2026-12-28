@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.22 · Helado de frutos rojos';
+const VERSION = '1.23 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -612,6 +612,37 @@ function renderFolder(keep = false) {
   S.dirty.folder = false;
   updateFolderCount();
   if (keep) scrollTo(0, y);
+}
+/* Deslizar hacia la derecha para volver (la pantalla sigue al dedo) */
+function setupSwipeBack(el, onBack) {
+  let x0 = 0, y0 = 0, t0 = 0, mode = null, dx = 0;
+  const set = (v, anim) => { el.style.transition = anim ? 'transform .22s ease-out, opacity .22s' : 'none'; el.style.transform = v ? `translateX(${v}px)` : ''; el.style.opacity = v ? String(Math.max(.5, 1 - v / innerWidth)) : ''; };
+  el.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || radial || $('#sheet:not([hidden])') || !$('#viewer').hidden) { mode = 'no'; return; }
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; t0 = Date.now(); mode = null; dx = 0;
+  }, { passive: true });
+  el.addEventListener('touchmove', e => {
+    if (mode === 'no' || radial) { if (mode === 'h') set(0, true); mode = 'no'; return; }
+    const t = e.touches[0], ddx = t.clientX - x0, ddy = t.clientY - y0;
+    if (!mode) {
+      if (Math.abs(ddx) < 12 && Math.abs(ddy) < 12) return;
+      mode = (ddx > 0 && Math.abs(ddx) > 1.5 * Math.abs(ddy) && !(e.target === document.activeElement && e.target.matches('input, textarea'))) ? 'h' : 'no';
+      if (mode === 'no') return;
+    }
+    e.preventDefault();
+    dx = Math.max(0, ddx); set(dx, false);
+  }, { passive: false });
+  const end = () => {
+    if (mode !== 'h') { mode = null; return; }
+    mode = null;
+    const fast = dx > 40 && dx / Math.max(1, Date.now() - t0) > 0.5;
+    if (dx > innerWidth * 0.3 || fast) {
+      set(innerWidth, true);
+      setTimeout(() => { onBack(); el.style.transition = 'none'; set(0, false); }, 200);
+    } else set(0, true);
+  };
+  el.addEventListener('touchend', end);
+  el.addEventListener('touchcancel', end);
 }
 function renderSubs(f) {
   const kids = kidsOf(f.id), d = depthOf(f.id);
@@ -1931,6 +1962,7 @@ function bindUI() {
   $('#btn-new-folder').onclick = async () => { const f = await newFolderDialog(); if (f) renderFolders(); };
   $('#folders-list').onclick = e => { const c = e.target.closest('[data-f]'); if (c) openFolder(c.dataset.f); };
   $('#fd-back').onclick = () => { const pid = parentOf(S.curFolder); if (pid) openFolder(pid); else showTab('folders'); };
+  setupSwipeBack($('#scr-folder'), () => $('#fd-back').click());
   $('#fd-crumbs').onclick = e => { const b = e.target.closest('[data-go]'); if (b) openFolder(b.dataset.go); };
   $('#fd-subs').onclick = async e => {
     const b = e.target.closest('[data-sub]'); if (!b) return;
