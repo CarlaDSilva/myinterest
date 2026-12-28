@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.29 · Helado de frutos rojos';
+const VERSION = '1.30 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -21,6 +21,7 @@ const COLORS = [
 const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+  shuffle: '<path d="M3 7h3.5c2 0 3.3 1 4.4 2.7l2.2 3.6c1.1 1.7 2.4 2.7 4.4 2.7H21M3 17h3.5c1.6 0 2.7-.6 3.6-1.7M14 8.7c.9-1.1 2-1.7 3.6-1.7H21M18 4l3 3-3 3M18 14l3 3-3 3"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   check: '<path d="M5 12l5 5L20 7"/>',
   done: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
@@ -453,7 +454,7 @@ function updateCounter() {
     $('#counter').innerHTML = `Archivo: <b id="count-n">${archiveCount().toLocaleString('es-ES')}</b><span class="count-total">${total.toLocaleString('es-ES')} por decidir · ${plural(done, 'gestionada', 'gestionadas')} hoy</span>`;
   } else if (left === null) {
     $('#counter').innerHTML = `Quedan <b id="count-n">${total.toLocaleString('es-ES')}</b> por decidir` +
-      (S.dayLimit && S.day && S.day.unlimited ? `<span class="count-total">Hoy sin límite · ${plural(done, 'gestionada', 'gestionadas')}</span>` : '');
+      (S.dayLimit && S.day && S.day.unlimited ? `<span class="count-total">Hoy de más (tandas de 1.000) · ${plural(done, 'gestionada', 'gestionadas')}</span>` : '');
   } else {
     $('#counter').innerHTML = `Quedan <b id="count-n">${left.toLocaleString('es-ES')}</b> hoy<span class="count-total">${total.toLocaleString('es-ES')} por decidir en total</span>`;
     // Aviso al terminar el lote del día (una vez al día)
@@ -478,11 +479,11 @@ async function dayDonePopup(title) {
 /* Después del lote: el archivo, en orden aleatorio. Si está vacío, seguir sin límite */
 function dayNextButton() {
   const n = archiveCount();
-  return n ? [{ label: `Ver archivo (${n.toLocaleString('es-ES')})`, v: 'archive' }] : [{ label: 'Seguir sin límite hoy', v: 'more' }];
+  return n ? [{ label: `Ver archivo (${n.toLocaleString('es-ES')})`, v: 'archive' }] : [{ label: 'Seguir hoy (hasta 1.000)', v: 'more' }];
 }
 async function dayNext(v) {
   if (v === 'archive') { S.day.archiveMode = true; }
-  else if (v === 'more') { S.day.unlimited = true; S.day.archiveMode = false; }
+  else if (v === 'more') { S.day.unlimited = true; S.day.archiveMode = false; S.day.seed = ((S.day.seed || 0) + 1) % 1e9; }
   else return;
   await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); scrollTo(0, 0);
 }
@@ -520,7 +521,7 @@ const hiddenPendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) && 
 /* Orden aleatorio del feed: mezcla distinta cada día, pero estable durante el día */
 const rankCache = { day: '', map: new Map() };
 function rankOf(id) {
-  const day = todayStr2();
+  const day = todayStr2() + '|' + ((S.day && S.day.seed) || 0);   // la semilla cambia con el botón de aleatorizar
   if (rankCache.day !== day) { rankCache.day = day; rankCache.map.clear(); }
   let r = rankCache.map.get(id);
   if (r === undefined) {
@@ -531,7 +532,16 @@ function rankOf(id) {
   return r;
 }
 const shuffled = list => list.slice().sort((a, b) => rankOf(a.id) - rankOf(b.id));
-function feedItems() { refreshBatch(); return shuffled(S.photos.filter(VIEWS.feed.pred)).map(p => p.id); }
+const FEED_MAX = 1000;                                 // el feed nunca es infinito: como mucho 1.000 a la vez
+function feedItems() { refreshBatch(); return shuffled(S.photos.filter(VIEWS.feed.pred)).slice(0, FEED_MAX).map(p => p.id); }
+/* Botón aleatorizar: nuevo orden (y, sin límite o en el archivo, otra tanda de hasta 1.000) */
+async function reshuffle(msg = true) {
+  if (!S.day) refreshBatch();
+  S.day.seed = ((S.day.seed || 0) + 1) % 1e9;
+  await metaSet('dayBatch', S.day);
+  markAllDirty(); renderFeed(); scrollTo(0, 0);
+  if (msg) toast('Orden nuevo');
+}
 
 function renderFeed(keep = false) {
   const y = scrollY;
@@ -544,14 +554,22 @@ function updateFeedEmpty() {
   const el = $('#feed-empty');
   if (MF.items.length) { el.hidden = true; return; }
   el.hidden = false;
+  if (S.day && S.day.archiveMode && archiveCount() > 0) {
+    el.innerHTML = `<div class="big-ic">${icon('archive')}</div>Has terminado esta tanda del archivo.<br>Quedan <b>${archiveCount().toLocaleString('es-ES')}</b> archivadas.<br><button class="btn" data-act="next-batch">Otra tanda</button> <button class="btn" data-act="more-today">Seguir hoy (hasta 1.000)</button>`;
+    return;
+  }
+  if (S.day && S.day.unlimited && S.dayLimit && pendingCount() > 0 && S.filters.pending && !S.filters.show.length && !S.day.archiveMode) {
+    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has terminado esta tanda.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos.<br><button class="btn" data-act="next-batch">Otra tanda (hasta 1.000)</button>`;
+    return;
+  }
   if (S.day && S.day.archiveMode) {
-    el.innerHTML = `<div class="big-ic">${icon('archive')}</div>Has repasado todo el archivo.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos.<br><button class="btn" data-act="more-today">Seguir sin límite hoy</button>`;
+    el.innerHTML = `<div class="big-ic">${icon('archive')}</div>Has repasado todo el archivo.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos.<br><button class="btn" data-act="more-today">Seguir hoy (hasta 1.000)</button>`;
     return;
   }
   if (!S.photos.length) {
     el.innerHTML = `<div class="big-ic">${icon('image')}</div>Aún no hay fotos.<br>Empieza con unas 20 para probar.<br><button class="btn primary" data-act="import">${icon('plus')} Importar fotos</button>`;
   } else if (S.dayLimit && todayLeft() === 0 && pendingCount() > 0 && S.filters.pending && !S.filters.show.length) {
-    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has gestionado las fotos diarias.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos en total.<br><span class="muted small-text">Mañana tendrás ${S.dayLimit} nuevas.</span><br>${archiveCount() ? `<button class="btn" data-act="archive-today">Ver archivo (${archiveCount().toLocaleString('es-ES')})</button>` : `<button class="btn" data-act="more-today">Seguir sin límite hoy</button>`}`;
+    el.innerHTML = `<div class="big-ic">${icon('done')}</div>Has gestionado las fotos diarias.<br>Te quedan por gestionar <b>${pendingCount().toLocaleString('es-ES')}</b> fotos en total.<br><span class="muted small-text">Mañana tendrás ${S.dayLimit} nuevas.</span><br>${archiveCount() ? `<button class="btn" data-act="archive-today">Ver archivo (${archiveCount().toLocaleString('es-ES')})</button>` : `<button class="btn" data-act="more-today">Seguir hoy (hasta 1.000)</button>`}`;
   } else if (pendingCount() === 0 && S.filters.pending && !S.filters.show.length) {
     el.innerHTML = `<div class="big-ic">${icon('done')}</div>No queda nada por decidir.<br>Ahora toca hacer.`;
   } else {
@@ -683,7 +701,7 @@ function updateDoneCount() {
 
 function renderSizeLimit() {
   const di = $('#day-input'); if (di) di.value = S.dayLimit;
-  const dl = $('#day-label'); if (dl) dl.textContent = S.dayLimit ? `${S.dayLimit} fotos por decidir cada día` : 'Sin límite: se ven todas';
+  const dl = $('#day-label'); if (dl) dl.textContent = S.dayLimit ? `${S.dayLimit} fotos por decidir cada día` : 'Sin límite: tandas de 1.000 al azar';
   const hl = $('#hidden-label');
   if (hl) hl.textContent = S.hiddenOrigins.size ? `${plural(S.hiddenOrigins.size, 'tablero oculto', 'tableros ocultos')} (${plural(hiddenPendingCount(), 'foto', 'fotos')} por decidir)` : 'Ninguno oculto';
   const so = $('#set-origin'); if (so) so.checked = S.showOrigin !== false;
@@ -2001,12 +2019,14 @@ function bindUI() {
     await importFiles(copy);
   };
   $('#btn-filter').onclick = openFilters;
+  $('#btn-shuffle').onclick = () => reshuffle();
   $('#feed-empty').onclick = async e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     if (b.dataset.act === 'import') openImportChoice();
     if (b.dataset.act === 'archive-today') { await dayNext('archive'); return; }
     if (b.dataset.act === 'exit-archive') { S.day.archiveMode = false; await metaSet('dayBatch', S.day); markAllDirty(); renderFeed(); return; }
-    if (b.dataset.act === 'more-today') { await dayNext('more'); return; }   // sale también del modo archivo
+    if (b.dataset.act === 'more-today') { await dayNext('more'); return; }
+    if (b.dataset.act === 'next-batch') { await reshuffle(false); return; }   // sale también del modo archivo
     if (b.dataset.act === 'reset-filters') { S.filters = { pending: true, show: [] }; await saveFilters(); renderFeed(); }
   };
   $('#rem-export').onclick = exportBackup;
