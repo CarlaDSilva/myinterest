@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.30 · Helado de frutos rojos';
+const VERSION = '1.31 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -724,6 +724,31 @@ async function changeLimit(n) {
   renderSizeLimit();
   toast(n === 1 ? 'Máximo: 1 carpeta activa' : `Máximo: ${n} carpetas activas`);
 }
+/* Previsión: gestionadas (en carpetas + hechas + borradas) entre los días desde la primera importación */
+function humanSpan(days) {
+  if (days < 1.5) return 'un día';
+  if (days < 13) return `${Math.round(days)} días`;
+  if (days < 26) return `${Math.round(days / 7)} semanas`;
+  const halves = Math.round(days / 30.44 * 2), m = Math.floor(halves / 2), half = halves % 2;
+  if (m === 0) return 'medio mes';
+  if (m >= 24) { const y = Math.floor(m / 12), r = m % 12; return `${plural(y, 'año', 'años')}${r ? ` y ${plural(r, 'mes', 'meses')}` : ''}`; }
+  return `${m === 1 ? '1 mes' : `${m} meses`}${half ? ' y medio' : ''}`;
+}
+function renderForecast(handled) {
+  const el = $('#set-forecast'); if (!el) return;
+  const left = S.photos.reduce((n, p) => n + ((isPending(p) || isArchived(p)) && !isHidden(p) ? 1 : 0), 0);
+  const start = S.photos.reduce((m, p) => Math.min(m, p.addedAt || Infinity), Infinity);
+  if (!left) { el.innerHTML = handled ? '<b>¡Has terminado!</b> No te queda ninguna foto por decidir.' : ''; return; }
+  if (!handled || !isFinite(start)) { el.textContent = 'Cuando empieces a gestionar fotos, aquí verás cuándo se prevé que termines.'; return; }
+  const days = Math.max(1, (Date.now() - start) / 86400000);
+  const rate = handled / days, need = left / rate;
+  const end = new Date(Date.now() + need * 86400000);
+  const when = end.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  el.innerHTML = `Llevas <b>${handled.toLocaleString('es-ES')}</b> gestionadas en ${humanSpan(days)} (unas <b>${rate < 10 ? rate.toLocaleString('es-ES', { maximumFractionDigits: 1 }) : Math.round(rate).toLocaleString('es-ES')}</b> al día). ` +
+    `Te quedan <b>${left.toLocaleString('es-ES')}</b> (por decidir + archivo).<br>` +
+    `Se prevé que termines en <b>${humanSpan(need)}</b>, hacia ${when}.` +
+    (days < 7 ? '<br><span class="muted small-text">Con pocos días de datos la previsión todavía cambia mucho.</span>' : '');
+}
 async function renderSettings() {
   renderSizeLimit();
   updateCloudUI();
@@ -736,7 +761,9 @@ async function renderSettings() {
     `<span>Por decidir</span><b>${pend.toLocaleString('es-ES')}</b>` +
     `<span>En carpetas</span><b>${inF.toLocaleString('es-ES')}</b>` +
     `<span>Hechos</span><b>${dn.toLocaleString('es-ES')}</b>` +
-    `<span>Carpetas</span><b>${S.folders.length}</b>`;
+    `<span>Carpetas</span><b>${S.folders.length}</b>` +
+    `<span>Borradas</span><b>${S.deletedKeys.size.toLocaleString('es-ES')}</b>`;
+  renderForecast(inF + dn + S.deletedKeys.size);
   $('#set-last-export').textContent = S.lastExport
     ? `Última copia: ${fmtDate(S.lastExport)}.`
     : 'Todavía no has exportado ninguna copia.';

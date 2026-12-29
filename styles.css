@@ -480,3 +480,5 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 #v-origin { font-size: 16px; color: rgba(255,255,255,.72); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
 #v-origin .v-saved { display: inline-flex; align-items: center; gap: 3px; }
 #v-origin .v-saved svg { width: 15px; height: 15px; }
+
+.forecast { margin: 12px 0 0; line-height: 1.45; }
