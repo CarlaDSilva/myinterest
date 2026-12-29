@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '2.1 · Helado de frutos rojos';
+const VERSION = '2.2 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -143,7 +143,7 @@ const S = {
   importing: false, reloadPending: false,
   size: 0,                 // + = fotos más grandes (menos columnas)
   activeLimit: DEFAULT_LIMIT,
-  par: new Map(), kids: new Map(), desc: new Map(),
+  par: new Map(), kids: new Map(), desc: new Map(), vdesc: new Map(), privIn: new Set(),
   tombP: {}, tombF: {},    // borrados con su hora (para sincronizar)
   forgetAt: 0, settingsU: 0,
   dayLimit: 50, hiddenOrigins: new Set(), day: null, daySet: null
@@ -155,7 +155,9 @@ const isArchived = p => !!p.arch && !p.folderId && !p.doneAt;
 const archiveCount = () => S.photos.reduce((n, p) => n + (isArchived(p) && !isHidden(p) && isAvail(p) ? 1 : 0), 0);
 const pendingCount = () => S.photos.reduce((n, p) => n + (isPending(p) ? 1 : 0), 0);
 const MAX_DEPTH = 3;                                   // Comida > Salada > Fácil
-const inFolder = (fid, p) => { const d = S.desc && S.desc.get(fid); return !!(d && p.folderId && d.has(p.folderId)); };
+// vdesc: lo que se ve al abrir una carpeta (sin entrar en subtableros marcados como "solo aquí dentro")
+const inFolder = (fid, p) => { const d = S.vdesc && S.vdesc.get(fid); return !!(d && p.folderId && d.has(p.folderId)); };
+const isPrivF = id => !!(S.privIn && S.privIn.has(id));      // la carpeta es privada o está dentro de una privada
 const folderPhotos = (fid, done = false) => S.photos.filter(p => inFolder(fid, p) && (!!p.doneAt === done));
 const topOfId = id => { let x = id, n = 0; while (parentOf(x) && n++ < 9) x = parentOf(x); return x; };
 const parentOf = id => (S.par && S.par.get(id)) || null;
@@ -189,6 +191,11 @@ function indexFolders() {
   S.desc = new Map();
   const collect = (id, set) => { set.add(id); (S.kids.get(id) || []).forEach(k => collect(k, set)); return set; };
   for (const f of S.folders) S.desc.set(f.id, collect(f.id, new Set()));
+  S.vdesc = new Map();
+  const vcollect = (id, set) => { set.add(id); (S.kids.get(id) || []).forEach(k => { const kf = S.folderById.get(k); if (!(kf && kf.priv)) vcollect(k, set); }); return set; };
+  for (const f of S.folders) S.vdesc.set(f.id, vcollect(f.id, new Set()));
+  S.privIn = new Set();
+  for (const f of S.folders) if (f.priv && parentOf(f.id)) S.desc.get(f.id).forEach(x => S.privIn.add(x));
 }
 function sortPhotos() { S.photos.sort((a, b) => (a.addedAt - b.addedAt) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); }
 const saveFilters = () => metaSet('filters', S.filters);
@@ -249,12 +256,13 @@ const VIEWS = {
   feed: { pred: p => {
     if (p.doneAt || isHidden(p) || !isAvail(p)) return false;
     if (S.day && S.day.archiveMode) return isArchived(p);            // repaso del archivo tras el lote
+    if (p.folderId && isPrivF(p.folderId)) return false;           // subtablero "solo aquí dentro"
     if (p.folderId) { let x = p.folderId, n = 0; while (x && n++ < 9) { if (S.filters.show.includes(x)) return true; x = parentOf(x); } return false; }
     if (p.arch) return !!S.filters.archive;
     return S.filters.pending && (!S.daySet || S.daySet.has(p.id));
   } },
-  folder: { pred: p => !p.doneAt && inFolder(S.curFolder, p) },
-  done: { pred: p => !!p.doneAt }
+  folder: { pred: p => (!p.doneAt || isPrivF(S.curFolder)) && inFolder(S.curFolder, p) },   // en una privada también se ven sus hechas
+  done: { pred: p => !!p.doneAt && !(p.folderId && isPrivF(p.folderId)) }
 };
 
 /* =========================================================
@@ -622,6 +630,8 @@ function renderFolder(keep = false) {
   autoGrow($('#fd-note'));
   $$('#fd-state button').forEach(b => b.classList.toggle('on', b.dataset.s === f.state));
   $('#fd-state').hidden = !isTop(f);
+  $('#fd-priv-row').hidden = isTop(f);
+  $('#fd-priv').checked = !!f.priv;
   const anc = ancestors(f.id);
   $('#fd-crumbs').hidden = !anc.length;
   $('#fd-crumbs').innerHTML = anc.map(a => `<button data-go="${a.id}">${esc(a.name)}</button><span class="sep">›</span>`).join('') + `<span class="here">${esc(f.name)}</span>`;
@@ -669,7 +679,7 @@ function renderSubs(f) {
   $('#fd-subs').innerHTML =
     (kids.length || canAdd ? `<div class="field-label">Subtableros</div>` : '') +
     `<div class="subs">` +
-    kids.map(k => `<button class="subchip" data-sub="${k.id}" style="--fc:${k.color}"><span class="sw"></span><span>${esc(k.name)}</span><span class="muted">${folderPhotos(k.id).length}</span></button>`).join('') +
+    kids.map(k => `<button class="subchip" data-sub="${k.id}" style="--fc:${k.color}"><span class="sw"></span><span>${esc(k.name)}</span>${k.priv ? '<span class="muted">· solo dentro</span>' : ''}<span class="muted">${folderPhotos(k.id).length}</span></button>`).join('') +
     (canAdd ? `<button class="subchip add" data-sub="__new">${icon('plus')}<span>Subtablero</span></button>` : '') +
     `<button class="subchip add" data-sub="__move">${icon('folder')}<span>Mover</span></button>` +
     `</div>`;
@@ -1297,7 +1307,7 @@ function openFilters() {
     const f = S.filters;
     const rows = [{ id: '__pending', name: 'Por decidir', color: null, count: pendingCount(), on: f.pending },
       { id: '__archive', name: 'Archivo', color: null, count: archiveCount(), on: !!f.archive },
-      ...treeList().map(({ f: x, d }) => ({ id: x.id, name: x.name, d, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
+      ...treeList().filter(({ f: x }) => !isPrivF(x.id)).map(({ f: x, d }) => ({ id: x.id, name: x.name, d, color: x.color, count: folderPhotos(x.id).length, on: f.show.includes(x.id) }))];
     panel.innerHTML = '<div class="grab"></div>' +
       `<h3 class="sh-title">Qué ver en el feed</h3>
        <div class="sh-btns two"><button class="btn" data-b="all">Seleccionar todo</button><button class="btn" data-b="none">Deseleccionar todo</button></div>
@@ -1535,7 +1545,7 @@ async function exportBackup() {
   }
   const data = {
     app: 'MyInterest', format: 1, version: VERSION, exportedAt: new Date().toISOString(),
-    folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt, parentId: parentOf(f.id) })),
+    folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt, parentId: parentOf(f.id), priv: !!f.priv })),
     photos, deleted: [...S.deletedKeys], settings: { activeLimit: S.activeLimit }
   };
   const name = `myinterest-copia-${todayStr()}.json`;
@@ -1582,7 +1592,7 @@ async function importBackup(file) {
     });
     idMap.set(bf.id, f.id); touched.push(f);
   }
-  for (const bf of data.folders) { const f = S.folderById.get(idMap.get(bf.id)) || S.folders.find(x => x.id === idMap.get(bf.id)); if (f) f.parentId = (bf.parentId && idMap.get(bf.parentId)) || null; }
+  for (const bf of data.folders) { const f = S.folderById.get(idMap.get(bf.id)) || S.folders.find(x => x.id === idMap.get(bf.id)); if (f) { f.parentId = (bf.parentId && idMap.get(bf.parentId)) || null; f.priv = !!bf.priv; } }
   indexFolders();
   let demoted = 0;
   const act = activeFolders();
@@ -2083,6 +2093,12 @@ function bindUI() {
   $('#folders-list').onclick = e => { const c = e.target.closest('[data-f]'); if (c) openFolder(c.dataset.f); };
   $('#fd-back').onclick = () => { const pid = parentOf(S.curFolder); if (pid) openFolder(pid); else showTab('folders'); };
   setupSwipeBack($('#scr-folder'), () => $('#fd-back').click());
+  $('#fd-priv').onchange = async e => {
+    const f = S.folderById.get(S.curFolder); if (!f) return;
+    f.priv = e.target.checked; await putFolders([f]); indexFolders();
+    markAllDirty(); renderFolder(true); updateCounter();
+    toast(f.priv ? 'Sus fotos solo se verán aquí dentro' : 'Sus fotos vuelven a verse en las carpetas de arriba');
+  };
   $('#fd-crumbs').onclick = e => { const b = e.target.closest('[data-go]'); if (b) openFolder(b.dataset.go); };
   $('#fd-subs').onclick = async e => {
     const b = e.target.closest('[data-sub]'); if (!b) return;
@@ -2237,7 +2253,7 @@ function decP(r) {
   if (r.v === 'v') p.kind = 'video';
   return p;
 }
-const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0, parentId: f.parentId || null });
+const encF = f => ({ id: f.id, name: f.name, color: f.color, note: f.note || '', next: f.next || '', state: f.state, createdAt: f.createdAt || 0, u: f.u || 0, parentId: f.parentId || null, priv: !!f.priv });
 
 /* Sincronizar (v2): 1) enviar cambios  2) recibir cambios  3) de vez en cuando, subir una foto fija */
 const PUSH_CHUNK = 700;      // fotos por envío
