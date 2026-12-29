@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '1.31 · Helado de frutos rojos';
+const VERSION = '2.0 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1759,6 +1759,23 @@ function nextColor() {
   const used = new Set(S.folders.map(f => f.color));
   return (COLORS.find(c => !used.has(c.c)) || COLORS[S.folders.length % COLORS.length]).c;
 }
+/* Sugerencias tipo Pinterest: dónde guardaste antes las fotos del mismo tablero de origen.
+   Pesan más los guardados recientes (la mitad cada 30 días). Si no hay datos, las carpetas usadas últimamente. */
+function suggestFolders(p, n = 3) {
+  const now = Date.now(), byOrigin = new Map(), recent = new Map();
+  for (const q of S.photos) {
+    if (!q.folderId || q.id === p.id || !S.folderById.has(q.folderId)) continue;
+    const w = Math.pow(0.5, Math.max(0, now - (q.u || q.addedAt || 0)) / (30 * 86400000));
+    if (p.origin && q.origin === p.origin) byOrigin.set(q.folderId, (byOrigin.get(q.folderId) || 0) + w);
+    recent.set(q.folderId, Math.max(recent.get(q.folderId) || 0, q.u || 0));
+  }
+  const out = [];
+  const add = id => { if (id !== p.folderId && !out.includes(id) && out.length < n) out.push(id); };
+  [...byOrigin].sort((a, b) => b[1] - a[1]).forEach(([id]) => add(id));
+  [...recent].sort((a, b) => b[1] - a[1]).forEach(([id]) => add(id));
+  if (out.length < n) S.folders.filter(f => f.state === 'active' && isTop(f)).sort((a, b) => (b.u || 0) - (a.u || 0)).forEach(f => add(f.id));
+  return out.map(id => S.folderById.get(id));
+}
 function openSaveSheet(id) {
   const p = S.byId.get(id); if (!p) return;
   const { panel, close } = openSheet(
@@ -1766,6 +1783,7 @@ function openSaveSheet(id) {
      <div class="search-box">${icon('search')}<input class="inp" id="sv-q" type="search" placeholder="Buscar carpeta" autocomplete="off" enterkeyhint="done"></div>
      <div class="folder-list" id="sv-list"></div>`);
   const q = $('#sv-q', panel), list = $('#sv-list', panel);
+  const sug = suggestFolders(p);
   let open = null, lpT = null, lpFired = 0, lx = 0, ly = 0;
   list.addEventListener('pointerdown', e => {
     const b = e.target.closest('[data-f]'); if (!b || b.dataset.f.startsWith('__')) return;
@@ -1785,6 +1803,7 @@ function openSaveSheet(id) {
       ? `<button class="frow home" data-f="__home">${icon('grid')}<span class="fname">Por decidir (inicio)</span></button>` : '';
     h += fs.map(({ f, d }) => { const nk = S.desc.get(f.id).size - 1, isOpen = open === f.id; return `<button class="frow ${f.id === p.folderId ? 'cur' : ''} ${isOpen ? 'open' : ''}" data-f="${f.id}" style="--ind:${nq ? 0 : d}"><span class="sw" style="--fc:${f.color}"></span><span class="fname">${esc(nq && d ? pathName(f) : f.name)}</span>${f.state === 'active' && !d ? '<span class="chip">Activa</span>' : ''}${!nq && !d && nk ? `<span class="subn">${isOpen ? '▾' : '▸'} ${nk}</span>` : ''}</button>`; }).join('');
     if (!nq && S.folders.some(f => !isTop(f))) h = `<p class="muted small-text">Mantén pulsada una carpeta para ver sus subtableros.</p>` + h;
+    if (!nq && sug.length) h = `<div class="field-label">Sugeridas</div><div class="sug">${sug.map(f => `<button class="sugb" data-f="${f.id}" style="--fc:${f.color}"><span class="sw"></span><span class="sugn">${esc(f.name)}</span>${isTop(f) ? '' : `<span class="sugp">${esc(ancestors(f.id).map(a => a.name).join(' › '))}</span>`}</button>`).join('')}</div><div class="field-label">Todas</div>` + h;
     if (raw && !S.folders.some(f => isTop(f) && normTxt(f.name) === nq)) h += `<button class="frow" data-f="__create">${icon('plus')}<span class="fname">Crear «${esc(raw)}»</span></button>`;
     if (raw && S.folders.some(f => depthOf(f.id) < MAX_DEPTH)) h += `<button class="frow" data-f="__createIn">${icon('folder')}<span class="fname">Crear «${esc(raw)}» como subtablero de…</span></button>`;
     if (!raw) h += `<button class="frow" data-f="__new">${icon('plus')}<span class="fname">Nueva carpeta</span></button>`;
