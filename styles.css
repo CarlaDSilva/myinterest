@@ -498,3 +498,18 @@ body.kb-open .sheet-panel { max-height: calc(var(--vvh) - 16px); border-radius: 
 
 /* feed limpio: sin versión, estado de la nube ni aviso de fotos sin subir (se ven en Ajustes) */
 #feed-ver, #waiting { display: none !important; }
+
+/* ---------- Carruseles (4.0) ---------- */
+.tile .cb { position: absolute; top: 8px; right: 8px; height: 32px; padding: 0 10px; border-radius: 16px; background: rgba(0,0,0,.66); color: #fff; display: flex; align-items: center; gap: 5px; font-size: 18px; pointer-events: none; }
+.tile .cb:empty { display: none; }
+.tile .cb b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.tile.inf .cb { top: 12px; right: 12px; }
+.tile .cb:not(:empty) ~ .orig { max-width: 70%; }
+.tile.has-note .cb:not(:empty) { top: 46px; }
+.tile.decided img { opacity: .45; }
+.tile .cap:empty { display: none; }
+#car-actions { margin-bottom: 12px; }
+#car-actions .field-label { margin: 0 0 8px; }
+.v-car { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; margin: 2px 0; border-radius: 17px; background: rgba(255,255,255,.18); color: #fff; font-size: 17px; font-weight: 600; }
+.v-car svg { width: 18px; height: 18px; }
+.fn { overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '3.0 · Helado de frutos rojos';
+const VERSION = '4.0 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -23,6 +23,7 @@ const ICONS = {
   filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
   shuffle: '<path d="M3 7h3.5c2 0 3.3 1 4.4 2.7l2.2 3.6c1.1 1.7 2.4 2.7 4.4 2.7H21M3 17h3.5c1.6 0 2.7-.6 3.6-1.7M14 8.7c.9-1.1 2-1.7 3.6-1.7H21M18 4l3 3-3 3M18 14l3 3-3 3"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  carousel: '<rect x="7.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M16.5 20.5H6a2.5 2.5 0 0 1-2.5-2.5V7.5"/>',
   star: '<path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1-5.4-3-5.4 3 1.1-6.1-4.5-4.2 6.1-.8z"/>',
   // estrella encendida: cuerpo dorado, centro casi blanco y destellos (el halo va en styles.css)
   starLit: '<path d="M12 4.6l2.3 4.9 5.3.7-3.9 3.6 1 5.3-4.7-2.6-4.7 2.6 1-5.3-3.9-3.6 5.3-.7z" fill="#ffd27a" stroke="#ffd27a" stroke-width="1.6"/><path d="M12 8.6l1.2 2.5 2.7.4-2 1.9.5 2.7-2.4-1.3-2.4 1.3.5-2.7-2-1.9 2.7-.4z" fill="#fffbea" stroke="#fffbea" stroke-width=".8"/><path d="M12 .9v.9M2.6 5.2l.8.6M21.4 5.2l-.8.6M3.6 20.6l.6-.7M20.4 20.6l-.6-.7" stroke="#ffe3a6" stroke-width="1.5"/>',
@@ -148,6 +149,7 @@ const S = {
   size: 0,                 // + = fotos más grandes (menos columnas)
   activeLimit: DEFAULT_LIMIT,
   par: new Map(), kids: new Map(), desc: new Map(), vdesc: new Map(), privIn: new Set(),
+  delO: {}, delOu: 0,
   tombP: {}, tombF: {},    // borrados con su hora (para sincronizar)
   forgetAt: 0, settingsU: 0,
   dayLimit: 50, hiddenOrigins: new Set(), day: null, daySet: null
@@ -214,6 +216,47 @@ function sortPhotos() { S.photos.sort((a, b) => (a.addedAt - b.addedAt) || (a.na
 const saveFilters = () => metaSet('filters', S.filters);
 const saveDeleted = () => metaSet('deletedKeys', [...S.deletedKeys]);
 
+/* ---------- Carruseles ----------
+   gallery-dl nombra así: pinterest_<pin>.jpg (suelta) y pinterest_<pin>_<foto>.jpg (carrusel).
+   Dos o más fotos con el mismo número de pin = un carrusel. */
+const PIN_RE = /^(?:pinterest[_-](\d+)|(\d{12,}))(?:[_-][^.]*)?\.[a-z0-9]+$/i;
+const pinOf = p => { const m = PIN_RE.exec(p.name || ''); return m ? m[1] || m[2] : ''; };
+const carIx = { ref: null, n: -1, by: new Map(), of: new Map() };
+function carIndex() {
+  if (carIx.ref === S.photos && carIx.n === S.photos.length) return carIx;
+  const by = new Map(), of = new Map();
+  for (const p of S.photos) { const k = pinOf(p); if (!k) continue; const a = by.get(k); if (a) a.push(p); else by.set(k, [p]); }
+  for (const [k, a] of by) {
+    if (a.length < 2) { by.delete(k); continue; }
+    a.sort((x, y) => x.name.localeCompare(y.name, 'es', { numeric: true }));
+    a.forEach(p => of.set(p.id, k));
+  }
+  Object.assign(carIx, { ref: S.photos, n: S.photos.length, by, of });
+  return carIx;
+}
+const carKey = id => carIndex().of.get(id) || null;
+const carPhotos = k => (k && carIndex().by.get(k)) || [];
+const canShowInCar = p => isAvail(p) && !(p.folderId && isPrivF(p.folderId));
+/* Las del mismo carrusel que están igual que esta (todas por decidir, o todas en el archivo) */
+function carMates(id) {
+  const p = S.byId.get(id), k = carKey(id); if (!p || !k) return [id];
+  const same = isPending(p) ? isPending : isArchived(p) ? isArchived : null;
+  return same ? carPhotos(k).filter(x => same(x) && isAvail(x) && !isHidden(x)).map(x => x.id) : [id];
+}
+/* En el lote del día un carrusel cuenta como una. Se apunta en day.unit para que siga
+   contando igual aunque luego borres sus fotos. */
+const unitOf = id => (S.day && S.day.unit && S.day.unit[id]) || carKey(id) || id;
+const unitCount = ids => new Set(ids.map(unitOf)).size;
+
+/* Tablero de origen de las fotos borradas (para saber de cuál borras más): nombre|tamaño → tablero */
+function noteDeleted(list) {
+  let ch = false;
+  for (const p of list) if (p.origin && S.delO[p.key] !== p.origin) { S.delO[p.key] = p.origin; ch = true; }
+  if (ch) metaSet('delO', S.delO).catch(() => {});
+  return ch;
+}
+function touchDelO() { S.delOu = Date.now(); metaSet('delOu', S.delOu).catch(() => {}); }
+
 /* Qué fotos entran en cada vista */
 /* Tableros ocultos y lote diario
    - Tablero oculto: sus fotos no salen en el feed (siguen en la app y en sus carpetas).
@@ -246,24 +289,31 @@ function refreshBatch() {
   // Las borradas hoy siguen contando como gestionadas dentro del lote (no se rellenan con otras)
   const handledSet = new Set(S.day.handled || []);
   S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); if (!p) return handledSet.has(id); return !(isPending(p) && (isHidden(p) || !isAvail(p))); });
+  // Carruseles: entran siempre con todas sus fotos por decidir
+  if (!S.day.unit) S.day.unit = {};
+  const addUnit = id => { for (const x of carMates(id)) { if (!inB.has(x)) { S.day.ids.push(x); inB.add(x); } const k = carKey(x); if (k) S.day.unit[x] = k; } };
+  const inB = new Set(S.day.ids);
+  for (const id of [...S.day.ids]) { const p = S.byId.get(id); if (p && carKey(id)) { if (isPending(p)) addUnit(id); else S.day.unit[id] = carKey(id); } }
   // Si sobran (bajaste el límite), se quitan primero las aún sin decidir del final
-  while (S.day.ids.length > S.dayLimit) {
-    const k = [...S.day.ids].reverse().findIndex(id => isPending(S.byId.get(id)));
+  while (unitCount(S.day.ids) > S.dayLimit) {
+    const k = [...S.day.ids].reverse().findIndex(id => { const p = S.byId.get(id); return p && isPending(p); });
     if (k < 0) break;
-    S.day.ids.splice(S.day.ids.length - 1 - k, 1);
+    const u = unitOf(S.day.ids[S.day.ids.length - 1 - k]);
+    S.day.ids = S.day.ids.filter(id => { const p = S.byId.get(id); return !(p && isPending(p) && unitOf(id) === u); });
+    S.day.ids.forEach(id => inB.add(id));
   }
   // Rellenar hasta el límite con fotos por decidir que no estén ocultas
-  if (S.day.ids.length < S.dayLimit) {
-    const inB = new Set(S.day.ids);
+  let units = unitCount(S.day.ids);
+  if (units < S.dayLimit) {
     for (const p of shuffled(S.photos)) {
-      if (S.day.ids.length >= S.dayLimit) break;
-      if (isPending(p) && !isHidden(p) && isAvail(p) && !inB.has(p.id)) { S.day.ids.push(p.id); inB.add(p.id); }
+      if (units >= S.dayLimit) break;
+      if (isPending(p) && !isHidden(p) && isAvail(p) && !inB.has(p.id)) { addUnit(p.id); units++; }
     }
   }
   S.daySet = new Set(S.day.ids);
   metaSet('dayBatch', S.day).catch(() => {});
 }
-const todayLeft = () => (S.dayLimit && !S.day.unlimited) ? S.day.ids.filter(id => { const p = S.byId.get(id); return p && isPending(p) && !isHidden(p); }).length : null;
+const todayLeft = () => (S.dayLimit && !S.day.unlimited) ? unitCount(S.day.ids.filter(id => { const p = S.byId.get(id); return p && isPending(p) && !isHidden(p); })) : null;
 
 const VIEWS = {
   feed: { pred: p => {
@@ -276,6 +326,7 @@ const VIEWS = {
     return S.filters.pending && (!S.daySet || S.daySet.has(p.id));
   } },
   folder: { pred: p => (!p.doneAt || isPrivF(S.curFolder)) && inFolder(S.curFolder, p) },   // en una privada también se ven sus hechas
+  car: { pred: p => !!S.curCar && carKey(p.id) === S.curCar && canShowInCar(p) },
   month: { pred: p => isMonth(p) },
   done: { pred: p => !!p.doneAt && !(p.folderId && isPrivF(p.folderId)) }
 };
@@ -291,7 +342,8 @@ class Masonry {
     this.heights = []; this.cols = []; this.busy = false;
     this.sentinel = document.createElement('div'); this.sentinel.className = 'sentinel';
     this.io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) this.more(); }, { rootMargin: '1500px 0px' });
-    attachPress(el, id => openViewer(this.ctx, id), (id, x, y, t) => openRadial(id, x, y, { tile: t, held: true }));
+    attachPress(el, id => { if (this.ctx === 'feed' && carMates(id).length > 1) openCar(carKey(id)); else openViewer(this.ctx, id); },
+      (id, x, y, t) => openRadial(id, x, y, { tile: t, held: true, group: this.ctx === 'feed' }));
   }
   colCount() {
     return colsFor(this.el.clientWidth || document.documentElement.clientWidth);
@@ -354,7 +406,7 @@ class Masonry {
     const t = document.createElement('div');
     t.className = 'tile'; t.dataset.id = p.id;
     t.style.aspectRatio = `${p.w || 1} / ${p.h || 1}`;
-    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>${p.kind === 'video' ? `<span class="vb">${icon('play')}</span>` : ''}<span class="orig"></span>` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
+    t.innerHTML = `<img alt="" draggable="false"><span class="nb">${icon('pencil')}</span>${p.kind === 'video' ? `<span class="vb">${icon('play')}</span>` : ''}<span class="cb"></span><span class="orig"></span>` + (this.opt.caption ? `<span class="cap">${esc(this.opt.caption(p))}</span>` : '');
     this.paint(t, p);
     return t;
   }
@@ -363,6 +415,9 @@ class Masonry {
     if (f && this.opt.border !== false) { t.classList.add('inf'); t.style.setProperty('--fc', f.color); }
     else { t.classList.remove('inf'); t.style.removeProperty('--fc'); }
     t.classList.toggle('has-note', !!p.note);
+    const cb = t.querySelector('.cb');
+    if (cb) { const k = this.ctx !== 'car' && carKey(p.id), n = k ? (this.ctx === 'feed' ? carMates(p.id).length : carPhotos(k).length) : 0; cb.innerHTML = n > 1 ? `${icon('carousel')}<b>${n}</b>` : ''; }
+    if (this.ctx === 'car') t.classList.toggle('decided', !isPending(p) && !isArchived(p));
     const og = t.querySelector('.orig'); if (og) og.textContent = p.origin || '';
     if (this.opt.caption) { const c = t.querySelector('.cap'); if (c) c.textContent = this.opt.caption(p); }
   }
@@ -447,7 +502,7 @@ function attachPress(el, onTap, onLong) {
   el.addEventListener('contextmenu', e => {
     e.preventDefault();
     const t = e.target.closest('.tile');                       // clic derecho en el ordenador
-    if (t && e.pointerType !== 'touch' && !radial) { reset(); target = null; openRadial(t.dataset.id, e.clientX, e.clientY, { tile: t, held: false }); }
+    if (t && e.pointerType !== 'touch' && !radial) { reset(); target = null; openRadial(t.dataset.id, e.clientX, e.clientY, { tile: t, held: false, group: el.id === 'feed' }); }
   });
 }
 
@@ -461,8 +516,8 @@ function layoutFor(w, size = S.size) {
 function colsFor(w) { const l = layoutFor(w); return l === 'mix' ? 2 : l; }
 function layoutLabel(l) { return l === 'mix' ? '2 columnas + 1 grande' : l === 1 ? '1 columna' : `${l} columnas`; }
 
-let MF, MD, MM, MH;
-const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'month' ? MM : v === 'done' ? MH : null;
+let MF, MD, MC, MM, MH;
+const masonryOf = v => v === 'feed' ? MF : v === 'folder' ? MD : v === 'car' ? MC : v === 'month' ? MM : v === 'done' ? MH : null;
 
 /* =========================================================
    VISTAS
@@ -556,7 +611,18 @@ function rankOf(id) {
 }
 const shuffled = list => list.slice().sort((a, b) => rankOf(a.id) - rankOf(b.id));
 const FEED_MAX = 1000;                                 // el feed nunca es infinito: como mucho 1.000 a la vez
-function feedItems() { refreshBatch(); return shuffled(S.photos.filter(VIEWS.feed.pred)).slice(0, FEED_MAX).map(p => p.id); }
+/* Cada carrusel ocupa un solo sitio del feed (su primera foto), en una posición al azar */
+function feedItems() {
+  refreshBatch();
+  const out = [], seen = new Set();
+  for (const p of shuffled(S.photos.filter(VIEWS.feed.pred))) {
+    if (out.length >= FEED_MAX) break;
+    if (seen.has(p.id)) continue;
+    const m = carMates(p.id); m.forEach(x => seen.add(x));
+    out.push(m[0]);
+  }
+  return out;
+}
 /* Botón aleatorizar: nuevo orden (y, sin límite o en el archivo, otra tanda de hasta 1.000) */
 async function reshuffle(msg = true) {
   if (!S.day) refreshBatch();
@@ -708,6 +774,38 @@ function updateFolderCount() {
   if (!n) em.innerHTML = 'Sin fotos todavía.<br>Mantén pulsada una foto del feed y elige esta carpeta.';
 }
 
+/* ---------- pantalla de un carrusel: todas sus fotos, en orden fijo ---------- */
+function openCar(k) {
+  if (!k) return;
+  if (S.view !== 'car') { S.carFrom = S.view; S.scroll[S.view] = scrollY; }
+  S.curCar = k; showTab('car');
+}
+function closeCar() { showTab(S.carFrom && S.carFrom !== 'car' ? S.carFrom : 'feed'); }
+const carUndecided = () => carPhotos(S.curCar).filter(p => canShowInCar(p) && (isPending(p) || isArchived(p)));
+function renderCar(keep = false) {
+  const y = scrollY;
+  const items = carPhotos(S.curCar).filter(canShowInCar).map(p => p.id);
+  if (!items.length) { if (S.view === 'car') closeCar(); return; }
+  MC.set(items, keep ? MC.idx : 0);
+  updateCarHead();
+  if (keep) scrollTo(0, y);
+}
+function updateCarHead() {
+  const n = MC.items.length, u = carUndecided();
+  $('#car-count').textContent = plural(n, 'foto', 'fotos');
+  const el = $('#car-actions'); el.hidden = !u.length;
+  if (!u.length) return;
+  const all = u.length === n;
+  const acts = [['done', 'check', 'Hecho'], ['save', 'pin', 'Guardar'], ['month', 'star', 'Este mes'], ...(u.some(isPending) ? [['archive', 'archive', 'Archivo']] : []), ['delete', 'trash', 'Borrar']];
+  el.innerHTML = `<div class="field-label">${all ? (n > 1 ? `Las ${n} a la vez` : 'Esta foto') : u.length === 1 ? 'La que queda por decidir' : `Las ${u.length} que quedan por decidir`}</div>` +
+    `<div class="act-grid" style="--n:${acts.length}">${acts.map(([a, i, l]) => `<button class="act-btn${a === 'delete' ? ' danger' : ''}" data-car="${a}" aria-label="${l}">${icon(i)}</button>`).join('')}</div>`;
+}
+function stateText(p) {
+  if (p.doneAt) return 'Hecho';
+  const f = p.folderId && S.folderById.get(p.folderId);
+  return f ? f.name : isMonth(p) ? 'Este mes' : isArchived(p) ? 'Archivo' : '';
+}
+
 function renderMonth(keep = false) {
   const y = scrollY;
   const items = S.photos.filter(isMonth).sort((a, b) => b.mes - a.mes).map(p => p.id);
@@ -742,7 +840,7 @@ function updateDoneCount() {
 
 function renderSizeLimit() {
   const di = $('#day-input'); if (di) di.value = S.dayLimit;
-  const dl = $('#day-label'); if (dl) dl.textContent = S.dayLimit ? `${S.dayLimit} fotos por decidir cada día` : 'Sin límite: tandas de 1.000 al azar';
+  const dl = $('#day-label'); if (dl) dl.textContent = S.dayLimit ? `${S.dayLimit} fotos por decidir cada día. Un carrusel cuenta como una.` : 'Sin límite: tandas de 1.000 al azar';
   const hl = $('#hidden-label');
   if (hl) hl.textContent = S.hiddenOrigins.size ? `${plural(S.hiddenOrigins.size, 'tablero oculto', 'tableros ocultos')} (${plural(hiddenPendingCount(), 'foto', 'fotos')} por decidir)` : 'Ninguno oculto';
   const so = $('#set-origin'); if (so) so.checked = S.showOrigin !== false;
@@ -790,6 +888,22 @@ function renderForecast(handled) {
     `Se prevé que termines en <b>${humanSpan(need)}</b>, hacia ${when}.` +
     (days < 7 ? '<br><span class="muted small-text">Con pocos días de datos la previsión todavía cambia mucho.</span>' : '');
 }
+/* Tablero del que más borras + comprobación de carruseles */
+function renderInsights() {
+  const del = new Map(), tot = new Map();
+  for (const [k, o] of Object.entries(S.delO)) if (!S.keys.has(k)) { del.set(o, (del.get(o) || 0) + 1); }
+  for (const p of S.photos) if (p.origin) tot.set(p.origin, (tot.get(p.origin) || 0) + 1);
+  const top = [...del].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'))[0];
+  let h = '';
+  if (top) { const all = top[1] + (tot.get(top[0]) || 0); h = `Se borran más fotos de la carpeta <b>${esc(top[0])}</b>: ${top[1].toLocaleString('es-ES')} de ${all.toLocaleString('es-ES')} (${Math.round(top[1] / all * 100)} %).`; }
+  else h = 'Cuando borres fotos, aquí verás de qué carpeta borras más.';
+  $('#set-topdel').innerHTML = h;
+  const { by } = carIndex(); let n = 0; for (const a of by.values()) n += a.length;
+  const ex = by.size ? by.values().next().value.slice(0, 2) : S.photos.slice(0, 2);
+  $('#set-car').innerHTML = !S.photos.length ? 'Aún no hay fotos.' :
+    (by.size ? `<b>${plural(by.size, 'carrusel', 'carruseles')}</b> con ${n.toLocaleString('es-ES')} fotos en total.` : '<b>Ninguno detectado.</b>') +
+    `<br><span class="muted small-text fn">${by.size ? 'Ejemplo:' : 'Tus archivos se llaman así:'}<br>${ex.map(p => esc(p.name)).join('<br>')}</span>`;
+}
 async function renderSettings() {
   renderSizeLimit();
   updateCloudUI();
@@ -805,6 +919,7 @@ async function renderSettings() {
     `<span>Hechos</span><b>${dn.toLocaleString('es-ES')}</b>` +
     `<span>Carpetas</span><b>${S.folders.length}</b>` +
     `<span>Borradas</span><b>${S.deletedKeys.size.toLocaleString('es-ES')}</b>`;
+  renderInsights();
   renderForecast(inF + dn + S.deletedKeys.size);
   $('#set-last-export').textContent = S.lastExport
     ? `Última copia: ${fmtDate(S.lastExport)}.`
@@ -832,6 +947,7 @@ async function renderSettings() {
 function rerenderCurrent(keep = true) {
   if (S.view === 'feed') renderFeed(keep);
   else if (S.view === 'folder') renderFolder(keep);
+  else if (S.view === 'car') renderCar(keep);
   else if (S.view === 'month') renderMonth(keep);
   else if (S.view === 'done') renderDone(keep);
   else if (S.view === 'folders') renderFolders();
@@ -845,16 +961,17 @@ function showTab(name) {
   const prev = S.view;
   S.view = name;
   $$('.screen').forEach(s => { s.hidden = s.id !== 'scr-' + name; });
-  const tabName = name === 'folder' ? 'folders' : name;
+  const tn = name === 'car' ? S.carFrom || 'feed' : name, tabName = tn === 'folder' ? 'folders' : tn;
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tabName));
-  if (name === 'feed' && S.dirty.feed) renderFeed();
+  if (name === 'feed' && S.dirty.feed) { if (prev === 'car') MF.set(feedItems(), MF.idx), S.dirty.feed = false, updateCounter(), updateFeedEmpty(); else renderFeed(); }
+  if (name === 'car') renderCar();
   if (name === 'folder') renderFolder();
   if (name === 'month') renderMonth();                             // siempre: alguna puede haber terminado su mes
   if (name === 'done' && (S.dirty.done || prev !== 'done')) renderDone();
   if (name === 'folders') renderFolders();
   if (name === 'settings') renderSettings();
   if (name === 'feed') updateReminder();
-  const y = name === 'folder' ? 0 : (S.scroll[name] || 0);
+  const y = name === 'folder' || name === 'car' ? 0 : (S.scroll[name] || 0);
   requestAnimationFrame(() => scrollTo(0, y));
 }
 
@@ -878,6 +995,10 @@ function afterChange(ids, { deleted = false } = {}) {
       else if (ok) S.dirty[k] = true;
     }
   }
+  // La portada o el número del carrusel pueden haber cambiado
+  if (S.view !== 'feed') { if (deleted || ids.some(carKey)) S.dirty.feed = true; }
+  else if (ids.some(id => { const k = carKey(id); return k && carPhotos(k).some(x => VIEWS.feed.pred(x)); })) renderFeed(true);
+  if (S.view === 'car') { if (!MC.items.length || (ids.length > 1 && !carUndecided().length)) closeCar(); else updateCarHead(); }
   if (S.view === 'feed') updateFeedEmpty();
   if (S.view === 'folder') updateFolderCount();
   if (S.view === 'month') updateMonthCount();
@@ -981,6 +1102,10 @@ function photoActions(p) {
   ];
 }
 async function runAction(id, a) {
+  if (a === 'delete' && Array.isArray(id) && id.length > 1) {
+    const ok = await ask('Borrar carrusel', `Se borran de la app sus ${id.length} fotos.`, [{ label: `Borrar las ${id.length}`, kind: 'danger', v: true }, { label: 'Cancelar', v: false }]);
+    if (!ok) return;
+  }
   if (a === 'done') await doDone(id);
   else if (a === 'undone') await doUndone(id);
   else if (a === 'delete') await doDelete(id);
@@ -996,10 +1121,11 @@ async function runAction(id, a) {
    Mantener pulsado: salen bolitas alrededor del dedo; deslizar hasta una y soltar la ejecuta.
    Si se suelta sin elegir, el menú se queda abierto para tocar una bolita (o fuera para cerrar). */
 let radial = null;
-function openRadial(id, x, y, { tile = null, held = true } = {}) {
+function openRadial(id, x, y, { tile = null, held = true, group = false } = {}) {
   const p = S.byId.get(id); if (!p) return;
   closeRadial(true);
   const acts = photoActions(p);
+  const mates = group ? carMates(id) : [id];                    // en el inicio, el menú actúa sobre todo el carrusel
   const W = innerWidth, H = innerHeight, M = 36;
   let R = 100;
   // dirección: hacia el centro de la pantalla (por defecto, hacia arriba)
@@ -1028,7 +1154,7 @@ function openRadial(id, x, y, { tile = null, held = true } = {}) {
   const pos = acts.map(([a, i, l], k) => {
     const ang = base + (k - (acts.length - 1) / 2) * step;
     const bx = clamp(x + Math.cos(ang) * R, M, W - M), by = clamp(y + Math.sin(ang) * R, M + 20, H - M);
-    html += `<button class="rd-b${a === 'delete' ? ' danger' : ''}" data-a="${a}" aria-label="${l}" style="left:${bx}px;top:${by}px;--dx:${x - bx}px;--dy:${y - by}px;--k:${k}">${icon(i)}<span class="rd-l">${l}</span></button>`;
+    html += `<button class="rd-b${a === 'delete' ? ' danger' : ''}" data-a="${a}" aria-label="${l}" style="left:${bx}px;top:${by}px;--dx:${x - bx}px;--dy:${y - by}px;--k:${k}">${icon(i)}<span class="rd-l">${mates.length > 1 ? `${l} · ${mates.length}` : l}</span></button>`;
     return { a, x: bx, y: by };
   });
   ov.innerHTML = html;
@@ -1047,7 +1173,7 @@ function openRadial(id, x, y, { tile = null, held = true } = {}) {
     for (const q of pos) { const d = Math.hypot(cx - q.x, cy - q.y); if (d < bd) { bd = d; best = q; } }
     return bd < 64 ? best.a : null;
   };
-  const fire = a => { closeRadial(); lastLongPress = Date.now(); runAction(id, a); };
+  const fire = a => { closeRadial(); lastLongPress = Date.now(); runAction(mates.length > 1 ? mates : id, a); };
 
   // dedo todavía apoyado: seguir el movimiento a nivel de documento
   const onTM = e => { if (!st.held) return; e.preventDefault(); const t = e.touches[0]; if (t) setHot(pick(t.clientX, t.clientY)); };
@@ -1120,69 +1246,29 @@ async function restorePhotos(prevs) {
   markAllDirty(); rerenderCurrent(true);
   viewerAfterChange(list.map(p => p.id), false);
 }
-async function doMove(id, folderId) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.folderId = folderId; p.arch = null; p.mes = null;
-  trackHandled(prev, p);
-  await putPhotos([p]);
-  afterChange([id]);
-  const f = S.folderById.get(folderId);
-  toast(`A ${f ? f.name : 'la carpeta'}`, () => restorePhotos([prev]));
+/* Cambiar una foto o varias a la vez (un carrusel): un solo aviso y un solo Deshacer para todas */
+async function changePhotos(id, fn, msg) {
+  const ids = [].concat(id).filter(x => S.byId.has(x)); if (!ids.length) return;
+  const prevs = [], list = [];
+  for (const x of ids) { const p = S.byId.get(x), prev = { ...p }; fn(p); trackHandled(prev, p); prevs.push(prev); list.push(p); }
+  await putPhotos(list); afterChange(ids);
+  const text = typeof msg === 'function' ? msg(list[0]) : msg;
+  toast(ids.length > 1 ? `${text} · ${ids.length} fotos` : text, () => restorePhotos(prevs));
 }
-async function doUnfolder(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.folderId = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast(p.doneAt ? 'Quitada de la carpeta' : 'Vuelve a Por decidir', () => restorePhotos([prev]));
-}
-async function doArchive(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.arch = Date.now(); p.mes = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast('Al archivo', () => restorePhotos([prev]));
-}
-async function doUnarchive(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.arch = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast('Vuelve a Por decidir', () => restorePhotos([prev]));
-}
-async function doMonth(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.mes = Date.now(); p.arch = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast(`Este mes, hasta el ${fmtDay(monthEnd(p.mes))}`, () => restorePhotos([prev]));
-}
-async function doUnmonth(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.mes = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast('Vuelve a Por decidir', () => restorePhotos([prev]));
-}
-async function doDone(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.doneAt = Date.now(); p.arch = null; p.mes = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast('Hecho', () => restorePhotos([prev]));
-}
-async function doUndone(id) {
-  const p = S.byId.get(id); const prev = { ...p };
-  p.doneAt = null;
-  trackHandled(prev, p);
-  await putPhotos([p]); afterChange([id]);
-  toast('Devuelta', () => restorePhotos([prev]));
-}
+const doMove = (id, folderId) => changePhotos(id, p => { p.folderId = folderId; p.arch = null; p.mes = null; }, () => { const f = S.folderById.get(folderId); return `A ${f ? f.name : 'la carpeta'}`; });
+const doUnfolder = id => changePhotos(id, p => { p.folderId = null; }, p => p.doneAt ? 'Quitada de la carpeta' : 'Vuelve a Por decidir');
+const doArchive = id => changePhotos(id, p => { p.arch = Date.now(); p.mes = null; }, 'Al archivo');
+const doUnarchive = id => changePhotos(id, p => { p.arch = null; }, 'Vuelve a Por decidir');
+const doMonth = id => changePhotos(id, p => { p.mes = Date.now(); p.arch = null; }, p => `Este mes, hasta el ${fmtDay(monthEnd(p.mes))}`);
+const doUnmonth = id => changePhotos(id, p => { p.mes = null; }, 'Vuelve a Por decidir');
+const doDone = id => changePhotos(id, p => { p.doneAt = Date.now(); p.arch = null; p.mes = null; }, 'Hecho');
+const doUndone = id => changePhotos(id, p => { p.doneAt = null; }, 'Devuelta');
 async function deletePhotos(ids) {
   const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
   ids.forEach(id => { t.objectStore('photos').delete(id); t.objectStore('thumbs').delete(id); t.objectStore('originals').delete(id); });
   await txDone(t);
   const set = new Set(ids);
+  if (noteDeleted(ids.map(id => S.byId.get(id)).filter(Boolean))) touchDelO();
   ids.forEach(id => { const p = S.byId.get(id); if (p) { S.keys.delete(p.key); S.deletedKeys.add(p.key); } });
   S.photos = S.photos.filter(p => !set.has(p.id));
   const now = Date.now(); ids.forEach(id => { S.tombP[id] = now; });
@@ -1190,28 +1276,38 @@ async function deletePhotos(ids) {
   await saveDeleted(); saveTombs(); scheduleSync();
 }
 async function doDelete(id) {
-  const p = S.byId.get(id); if (!p) return;
+  const ps = [].concat(id).map(x => S.byId.get(x)).filter(Boolean); if (!ps.length) return;
   const copy = async b => b ? new Blob([await b.arrayBuffer()], { type: b.type }) : null;
-  let thumb, orig;
-  try { [thumb, orig] = await Promise.all([getThumbAny(id).then(copy), getOriginal(id).then(copy)]); }
-  catch (e) { thumb = orig = null; }
-  trackHandled(p, null);
-  if (C.cache[id]) { delete C.cache[id]; saveCache(); }
-  await deletePhotos([id]);
-  S.byId.delete(id);                       // antes de recalcular, para que el contador ya no la cuente
-  afterChange([id], { deleted: true });
-  const canUndo = thumb && (orig || p.b);
-  toast('Borrada de la app', !canUndo ? null : async () => {
-    p.u = Date.now(); delete S.tombP[id]; saveTombs();
-    if (!orig) p.b = !!p.b; else p.b = false;     // si tenemos el original, se vuelve a subir
+  const saved = [];
+  for (const p of ps) {
+    let thumb = null, orig = null;
+    try { [thumb, orig] = await Promise.all([getThumbAny(p.id).then(copy), getOriginal(p.id).then(copy)]); } catch (e) { thumb = orig = null; }
+    saved.push({ p, thumb, orig });
+  }
+  for (const p of ps) { trackHandled(p, null); if (C.cache[p.id]) { delete C.cache[p.id]; saveCache(); } }
+  const ids = ps.map(p => p.id), wasCar = ids.some(carKey);
+  await deletePhotos(ids);
+  ids.forEach(x => S.byId.delete(x));      // antes de recalcular, para que el contador ya no las cuente
+  afterChange(ids, { deleted: true });
+  if (wasCar && S.view === 'feed') renderFeed(true);
+  const canUndo = saved.every(s => s.thumb && (s.orig || s.p.b));
+  toast(ids.length > 1 ? `Borradas de la app · ${ids.length} fotos` : 'Borrada de la app', !canUndo ? null : async () => {
+    const now = Date.now();
+    for (const { p, orig } of saved) {
+      p.u = now; delete S.tombP[p.id];
+      p.b = orig ? false : !!p.b;            // si tenemos el original, se vuelve a subir
+    }
+    saveTombs();
     const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
-    t.objectStore('photos').put(p);
-    if (thumb) t.objectStore('thumbs').put(thumb, id);
-    if (orig) t.objectStore('originals').put(orig, id);
+    for (const { p, thumb, orig } of saved) {
+      t.objectStore('photos').put(p);
+      if (thumb) t.objectStore('thumbs').put(thumb, p.id);
+      if (orig) t.objectStore('originals').put(orig, p.id);
+    }
     await txDone(t);
-    S.byId.set(id, p); S.photos.push(p); sortPhotos();
-    S.keys.add(p.key); S.deletedKeys.delete(p.key); await saveDeleted();
-    trackHandled(null, p);
+    for (const { p } of saved) { S.byId.set(p.id, p); S.photos.push(p); S.keys.add(p.key); S.deletedKeys.delete(p.key); }
+    sortPhotos(); await saveDeleted();
+    for (const { p } of saved) trackHandled(null, p);
     markAllDirty(); rerenderCurrent(true); scheduleSync();
   });
 }
@@ -1510,7 +1606,7 @@ async function importFiles(fileList) {
     if (S.deletedKeys.has(key)) { wasDeleted++; continue; }
     seen.add(key); todo.push(f);
   }
-  if (fixOrigin.length) { await putPhotos(fixOrigin); fixOrigin.forEach(p => { [MF, MD, MM, MH].forEach(m => m && m.update(p.id)); }); }
+  if (fixOrigin.length) { await putPhotos(fixOrigin); fixOrigin.forEach(p => { [MF, MD, MC, MM, MH].forEach(m => m && m.update(p.id)); }); }
   if (!todo.length) {
     if (fixOrigin.length) { await ask('Nada nuevo que importar', summaryText(0, dup, wasDeleted, notImg, 0) + `<br>${plural(fixOrigin.length, 'foto recibió', 'fotos recibieron')} el nombre de su carpeta de origen.`, [{ label: 'Vale', kind: 'primary' }]); return; }
     await ask('Nada nuevo que importar', summaryText(0, dup, wasDeleted, notImg, 0), [{ label: 'Vale', kind: 'primary' }]);
@@ -1609,7 +1705,7 @@ async function exportBackup() {
   const data = {
     app: 'MyInterest', format: 1, version: VERSION, exportedAt: new Date().toISOString(),
     folders: S.folders.map(f => ({ id: f.id, name: f.name, color: f.color, note: f.note, next: f.next, state: f.state, createdAt: f.createdAt, parentId: parentOf(f.id), priv: !!f.priv })),
-    photos, deleted: [...S.deletedKeys], settings: { activeLimit: S.activeLimit }
+    photos, deleted: [...S.deletedKeys], deletedFrom: S.delO, settings: { activeLimit: S.activeLimit }
   };
   const name = `myinterest-copia-${todayStr()}.json`;
   const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
@@ -1688,6 +1784,7 @@ async function importBackup(file) {
   // Borradas
   const del = (data.deleted || []).filter(k => typeof k === 'string');
   del.forEach(k => S.deletedKeys.add(k)); await saveDeleted();
+  if (data.deletedFrom && noteDeleted(Object.entries(data.deletedFrom).map(([key, origin]) => ({ key, origin: String(origin) })))) touchDelO();
   const again = S.photos.filter(p => del.includes(p.key)).map(p => p.id);
   if (again.length) {
     const yes = await ask('Fotos que habías borrado',
@@ -1723,7 +1820,7 @@ const vImg = () => $('#v-img');
 
 function openViewer(ctx, id) {
   const m = masonryOf(ctx); if (!m) return;
-  V.ctx = ctx; V.list = m.items.slice(); V.i = Math.max(0, V.list.indexOf(id));
+  V.ctx = ctx; V.list = ctx === 'feed' ? m.items.flatMap(x => carMates(x)) : m.items.slice(); V.i = Math.max(0, V.list.indexOf(id));
   $('#viewer').hidden = false; $('#viewer').classList.remove('hide-ui');
   document.body.classList.add('locked');
   vLoad();
@@ -1816,6 +1913,8 @@ function vShowOrigin(id) {
   const p = S.byId.get(id), el = $('#v-origin');
   const parts = [];
   if (p && p.origin) parts.push(esc(p.origin));
+  const ck = carKey(id);
+  if (ck) { const cs = carPhotos(ck).filter(canShowInCar), n = cs.findIndex(x => x.id === id) + 1; if (cs.length > 1 && n) parts.unshift(`<button class="v-car" data-k="${ck}" aria-label="Ver el carrusel">${icon('carousel')}${n} de ${cs.length}</button>`); }
   const f = p && p.folderId && S.folderById.get(p.folderId);
   if (f) parts.push(`<span class="v-saved">${icon('pin')}${esc(pathName(f))}</span>`);
   el.innerHTML = parts.join(' · '); el.hidden = !parts.length;
@@ -1849,10 +1948,10 @@ function suggestFolders(p, n = 3) {
   if (out.length < n) S.folders.filter(f => f.state === 'active' && isTop(f)).sort((a, b) => (b.u || 0) - (a.u || 0)).forEach(f => add(f.id));
   return out.map(id => S.folderById.get(id));
 }
-function openSaveSheet(id) {
-  const p = S.byId.get(id); if (!p) return;
+function openSaveSheet(id) {                              // id: una foto o una lista (carrusel)
+  const p = S.byId.get([].concat(id)[0]); if (!p) return;
   const { panel, close } = openSheet(
-    `<h3 class="sh-title">Guardar en</h3>
+    `<h3 class="sh-title">Guardar ${Array.isArray(id) && id.length > 1 ? `${id.length} fotos ` : ''}en</h3>
      <div class="search-box">${icon('search')}<input class="inp" id="sv-q" type="search" placeholder="Buscar carpeta" autocomplete="off" enterkeyhint="done"></div>
      <div class="folder-list" id="sv-list"></div>`);
   const q = $('#sv-q', panel), list = $('#sv-list', panel);
@@ -2081,6 +2180,7 @@ const TOUR = [
   { sel: '#btn-import', t: 'Importa fotos desde Archivos. Puedes elegir muchas a la vez; las repetidas se ignoran solas.' },
   { sel: '#btn-filter', t: 'Elige qué se ve en el feed: solo Por decidir, alguna carpeta o todo. Las fotos con carpeta llevan un borde de su color.' },
   { sel: '#feed', t: 'Toca una foto para verla en grande. Mantenla pulsada medio segundo para borrarla, moverla a una carpeta o marcarla como Hecho.' },
+  { sel: '#feed .tile .cb:not(:empty)', t: 'Este icono indica un carrusel de Pinterest y cuántas fotos tiene. Tócalo para verlas todas; si la mantienes pulsada, decides sobre todas a la vez.' },
   { sel: '[data-tab="folders"]', t: () => `Tus carpetas, con su nota y lo próximo que vas a hacer. Máximo ${S.activeLimit} activas (lo cambias en Ajustes); el resto, Algún día.` },
   { sel: '[data-tab="month"]', t: 'Fotos para tener presentes durante un mes. Se envían con la estrella al mantener pulsada una foto; al cumplirse el mes vuelven solas a Por decidir.' },
   { sel: '[data-tab="done"]', t: 'Todo lo que has completado, con su fecha.' },
@@ -2157,6 +2257,13 @@ function bindUI() {
   $('#folders-list').onclick = e => { const c = e.target.closest('[data-f]'); if (c) openFolder(c.dataset.f); };
   $('#fd-back').onclick = () => { const pid = parentOf(S.curFolder); if (pid) openFolder(pid); else showTab('folders'); };
   setupSwipeBack($('#scr-folder'), () => $('#fd-back').click());
+  $('#car-back').onclick = closeCar;
+  setupSwipeBack($('#scr-car'), closeCar);
+  $('#car-actions').onclick = async e => {
+    const b = e.target.closest('[data-car]'); if (!b) return;
+    const ids = carUndecided().map(p => p.id); if (ids.length) await runAction(ids, b.dataset.car);
+  };
+  $('#v-origin').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { closeViewer(); openCar(b.dataset.k); } };
   $('#fd-priv').onchange = async e => {
     const f = S.folderById.get(S.curFolder); if (!f) return;
     f.priv = e.target.checked; await putFolders([f]); indexFolders();
@@ -2337,7 +2444,7 @@ async function runSync(opts = {}) {
     const tombP = Object.fromEntries(Object.entries(S.tombP).filter(([, t]) => t > since));
     const tombF = Object.fromEntries(Object.entries(S.tombF).filter(([, t]) => t > since));
     const settingsChanged = S.settingsU > since, forgetChanged = S.forgetAt > since;
-    const anything = photos.length || folders.length || Object.keys(tombP).length || Object.keys(tombF).length || settingsChanged || forgetChanged || C.uploaded.size;
+    const anything = photos.length || folders.length || Object.keys(tombP).length || Object.keys(tombF).length || settingsChanged || forgetChanged || S.delOu > since || C.uploaded.size;
     if (anything) {
       const chunks = [];
       for (let i = 0; i < Math.max(1, photos.length); i += PUSH_CHUNK) chunks.push(photos.slice(i, i + PUSH_CHUNK));
@@ -2348,7 +2455,8 @@ async function runSync(opts = {}) {
           folders, tombP, tombF,
           deleted: [...S.deletedKeys], forgetAt: S.forgetAt,
           settings: { activeLimit: S.activeLimit, u: S.settingsU },
-          uploaded: [...C.uploaded]
+          uploaded: [...C.uploaded],
+          ...(S.delOu > since ? { delO: S.delO } : {})
         });
         const r = await api('/push', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (r.status === 401) { cloudFail('La contraseña de la nube no es correcta.'); return; }
@@ -2401,7 +2509,7 @@ async function runSync(opts = {}) {
 }
 function buildSnapshot() {
   return { v: 2, photos: S.photos.map(encP), folders: S.folders.map(encF), tombP: S.tombP, tombF: S.tombF,
-    deleted: [...S.deletedKeys], forgetAt: S.forgetAt, settings: { activeLimit: S.activeLimit, u: S.settingsU } };
+    deleted: [...S.deletedKeys], delO: S.delO, forgetAt: S.forgetAt, settings: { activeLimit: S.activeLimit, u: S.settingsU } };
 }
 async function uploadSnapshot() {
   try {
@@ -2485,7 +2593,9 @@ async function applyRemote(st) {
     S.photos = S.photos.filter(x => x.id !== twin.id); S.byId.delete(twin.id);
   }
   const goneP = S.photos.filter(p => (S.tombP[p.id] || 0) >= (p.u || 0)).map(p => p.id);
+  if (st.delO) noteDeleted(Object.entries(st.delO).map(([key, origin]) => ({ key, origin })));
   if (goneP.length) {
+    noteDeleted(goneP.map(id => S.byId.get(id)));
     const t = tx(['photos', 'thumbs', 'originals'], 'readwrite');
     goneP.forEach(id => ['photos', 'thumbs', 'originals'].forEach(s => t.objectStore(s).delete(id)));
     await txDone(t);
@@ -2843,6 +2953,7 @@ async function init() {
   S.activeLimit = await metaGet('activeLimit', DEFAULT_LIMIT);
   S.tombP = await metaGet('tombP', {}) || {};
   S.tombF = await metaGet('tombF', {}) || {};
+  S.delO = await metaGet('delO', {}) || {}; S.delOu = await metaGet('delOu', 0);
   S.forgetAt = await metaGet('forgetAt', 0);
   S.settingsU = await metaGet('settingsU', 0);
   C.lastPush = await metaGet('cloudLastPush', 0);
@@ -2875,6 +2986,7 @@ async function init() {
 
   MF = new Masonry($('#feed'), 'feed');
   MD = new Masonry($('#folder-grid'), 'folder');
+  MC = new Masonry($('#car-grid'), 'car', { caption: stateText });
   MM = new Masonry($('#month-grid'), 'month', { caption: p => p.mes ? 'hasta el ' + fmtDay(monthEnd(p.mes)) : '' });
   MH = new Masonry($('#done-grid'), 'done', { caption: p => fmtDate(p.doneAt) + (p.folderId && S.folderById.get(p.folderId) ? ' · ' + S.folderById.get(p.folderId).name : '') });
 
