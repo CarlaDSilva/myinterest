@@ -1,4 +1,4 @@
-# MyInterest 2.2 · Helado de frutos rojos — Guía
+# MyInterest 3.0 · Helado de frutos rojos — Guía
 
 ## 1. Los archivos
 
@@ -61,14 +61,14 @@ Marca cada punto:
 
 1. Importa 20 fotos desde *Elegir archivos*. Debe decir "Importadas: 20" y el contador "Quedan 20 por decidir".
 2. Importa otra vez 5 de esas 20. Debe decir "Repetidas ignoradas: 5".
-3. Mantén pulsada una foto medio segundo (en el feed o vista en grande): se oscurece la pantalla y salen bolitas alrededor del dedo (Hecho, Guardar, Archivo, Sacar de la carpeta, Borrar). Sin levantar el dedo, desliza hasta una bolita (se agranda y dice su nombre) y suelta. Si sueltas sin elegir, el menú queda abierto para tocar una bolita; tocando fuera se cierra. **No** debe salir el menú de iOS (Copiar, Compartir…).
+3. Mantén pulsada una foto medio segundo (en el feed o vista en grande): se oscurece la pantalla y salen bolitas alrededor del dedo (Hecho, Guardar, Este mes, Archivo, Sacar de la carpeta, Borrar). Sin levantar el dedo, desliza hasta una bolita (se agranda y dice su nombre) y suelta. Si sueltas sin elegir, el menú queda abierto para tocar una bolita; tocando fuera se cierra. **No** debe salir el menú de iOS (Copiar, Compartir…).
 4. Guardar (chincheta) → escribe "Prueba" en el buscador → *Crear «Prueba»*. El contador baja a 19. Toca el botón de deshacer (flecha curva): vuelve a 20.
 5. Mueve una foto a "Prueba", marca otra como *Hecho* y borra otra. Contador: 17.
 6. Filtros → *Seleccionar todo*: la foto de "Prueba" aparece con borde de su color. *Deseleccionar todo* → el feed se vacía. Toca *Solo* en "Por decidir" para volver.
 7. Crea 3 carpetas más y ponlas en *Activa*: en la cuarta, la app te obliga a pasar otra a *Algún día* (el máximo, 3 por defecto, se cambia en Ajustes).
 8. Abre una carpeta, escribe una nota y "Lo próximo". Sal de la app, ciérrala del todo y vuelve: debe seguir escrito.
 8b. Subtableros: dentro de "Prueba", toca *+ Subtablero* y crea "Dulce"; dentro de "Dulce" crea "Fácil". Arriba salen las migas (Prueba › Dulce) y no se puede crear un cuarto nivel. Al guardar solo salen las carpetas principales: mantén pulsada "Prueba" para ver sus subtableros. Arriba salen 3 carpetas *Sugeridas*: donde guardaste antes fotos del mismo tablero de Bruce (pesan más las recientes). Al escribir un nombre nuevo, *Crear «…» como subtablero de…* lo crea dentro de la carpeta que elijas. Guarda una foto en "Fácil": se ve en Fácil, en Dulce y en Prueba. Para salir de una carpeta, desliza hacia la derecha (o la flecha). En un subtablero, *Solo verla aquí dentro* hace que sus fotos no salgan en ningún otro sitio. Con *Mover* puedes llevar un subtablero a otra carpeta o sacarlo a principal. Solo las carpetas principales cuentan para el máximo de activas.
-9. Pestaña Hechos: aparece la foto con su fecha.
+9. Pestaña Hechos: aparece la foto con su fecha. Pestaña de la estrella (Este mes): fotos que salen del inicio durante un mes y luego vuelven solas a Por decidir.
 10. Toca una foto: se abre grande. Abajo tienes nota (lápiz), guardar en carpeta (chincheta) y guardar en el iPhone (compartir). Pellizca para hacer zoom, toca dos veces para ampliar, desliza a los lados para pasar y hacia abajo para cerrar.
 11. Ajustes → *Exportar* → *Guardar en Archivos*.
 12. Activa el modo avión y abre la app: debe funcionar igual.

@@ -91,6 +91,16 @@
     <div id="folder-grid" class="masonry"></div>
   </section>
 
+  <!-- ESTE MES -->
+  <section id="scr-month" class="screen" hidden>
+    <header class="bar">
+      <h1 class="title">Este mes</h1>
+      <div class="muted" id="month-count"></div>
+    </header>
+    <div id="month-empty" class="empty" hidden></div>
+    <div id="month-grid" class="masonry"></div>
+  </section>
+
   <!-- HECHOS -->
   <section id="scr-done" class="screen" hidden>
     <header class="bar">
@@ -202,6 +212,7 @@
 <nav id="tabs">
   <button data-tab="feed" aria-label="Feed"><span data-i="grid"></span></button>
   <button data-tab="folders" aria-label="Carpetas"><span data-i="folder"></span></button>
+  <button data-tab="month" class="lit" aria-label="Este mes"><span data-i="starLit"></span></button>
   <button data-tab="done" aria-label="Hechos"><span data-i="done"></span></button>
   <button data-tab="settings" aria-label="Ajustes"><span data-i="sliders"></span></button>
 </nav>

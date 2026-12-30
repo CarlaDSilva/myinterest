@@ -146,7 +146,7 @@ main {
 /* ---------- Barra de pestañas ---------- */
 #tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   height: calc(var(--tabs-h) + env(safe-area-inset-bottom));
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--bar-bg);
@@ -155,6 +155,11 @@ main {
 }
 #tabs button { display: flex; align-items: center; justify-content: center; font-size: 28px; color: var(--muted); }
 #tabs button.on { color: var(--accent); }
+/* Estrella encendida: el halo es una sombra dorada alrededor del dibujo */
+.lit .ic { overflow: visible; filter: drop-shadow(0 0 3px rgba(255, 214, 128, .75)) drop-shadow(0 0 9px rgba(255, 190, 90, .5)); }
+#tabs button.lit { font-size: 32px; }
+#tabs button.lit .ic { transition: transform .2s, filter .2s; }
+#tabs button.lit.on .ic { transform: scale(1.16); filter: drop-shadow(0 0 4px rgba(255, 228, 160, 1)) drop-shadow(0 0 14px rgba(255, 196, 96, .95)); }
 #tabs button.on::after { content: ""; position: absolute; }
 
 /* ---------- Carpetas ---------- */
