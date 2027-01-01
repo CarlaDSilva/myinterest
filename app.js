@@ -4,7 +4,7 @@
    Todo se guarda en IndexedDB, solo en este dispositivo.
    ========================================================= */
 
-const VERSION = '4.1 · Helado de frutos rojos';
+const VERSION = '4.2 · Helado de frutos rojos';
 const DEFAULT_LIMIT = 3;         // máximo de carpetas activas por defecto (editable en Ajustes)
 const REMINDER_DAYS = 14;        // aviso si no exportas en 2 semanas
 const CHUNK = 40;                // fotos que se pintan de cada vez
@@ -1054,9 +1054,9 @@ function openSheet(html, { onClose } = {}) {
   if (!sh.hidden && sheetOnClose) { const f = sheetOnClose; sheetOnClose = null; f(); }
   const token = ++sheetToken;
   panel.innerHTML = '<div class="grab"></div>' + html;
-  panel.scrollTop = 0;
   sh.hidden = false; sheetOpenedAt = Date.now();
-  requestAnimationFrame(() => sh.classList.add('open'));
+  panel.scrollTop = 0;                                    // después de mostrarla: oculta, el navegador ignora el scroll y recupera el anterior
+  requestAnimationFrame(() => { panel.scrollTop = 0; sh.classList.add('open'); });
   document.body.classList.add('locked');
   sheetOnClose = onClose || null;
   const close = () => {
